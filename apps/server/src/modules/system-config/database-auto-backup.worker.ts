@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { createHash, createHmac } from 'node:crypto';
+import { createHash, createHmac, randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import {
   chmod,
@@ -123,16 +123,45 @@ async function archiveClosedBinaryLogs(
     await rename(tempPath, destinationPath);
     const copiedAt = businessDateTime(new Date());
     const sha256 = await sha256File(destinationPath);
-    const signature = createHmac('sha256', config.signingKey)
-      .update('hb-oms-binlog-backup-v1\0')
-      .update(JSON.stringify([config.databaseName, logName, copiedAt, sourceInfo.size, sha256]))
-      .digest('hex');
-    await writeFile(`${destinationPath}.json`, JSON.stringify({
+    const metadata = state.recoveryChainId ? {
+      formatVersion: 2,
+      databaseName: config.databaseName,
+      recoveryChainId: state.recoveryChainId,
+      baselineFile,
+      binlogName: logName,
+      copiedAt,
+      size: sourceInfo.size,
+      sha256,
+    } : {
+      formatVersion: 1,
       databaseName: config.databaseName,
       binlogName: logName,
       copiedAt,
       size: sourceInfo.size,
       sha256,
+    };
+    const signature = createHmac('sha256', config.signingKey)
+      .update(state.recoveryChainId ? 'hb-oms-binlog-backup-v2\0' : 'hb-oms-binlog-backup-v1\0')
+      .update(state.recoveryChainId
+        ? JSON.stringify([
+          metadata.databaseName,
+          metadata.recoveryChainId,
+          metadata.baselineFile,
+          metadata.binlogName,
+          metadata.copiedAt,
+          metadata.size,
+          metadata.sha256,
+        ])
+        : JSON.stringify([
+          metadata.databaseName,
+          metadata.binlogName,
+          metadata.copiedAt,
+          metadata.size,
+          metadata.sha256,
+        ]))
+      .digest('hex');
+    await writeFile(`${destinationPath}.json`, JSON.stringify({
+      ...metadata,
       signatureAlgorithm: 'HMAC-SHA256',
       signature,
     }), { encoding: 'utf8', mode: 0o600 });
@@ -145,13 +174,6 @@ async function archiveClosedBinaryLogs(
     lastIncrementalBackupAt: businessDateTime(new Date()),
     lastIncrementalFilename: lastArchived,
   };
-}
-
-async function currentBinaryLog(config: DatabaseAutoBackupConfigFile): Promise<string> {
-  const line = (await mysqlQuery(config, 'SHOW MASTER STATUS;')).split(/\r?\n/)[0] || '';
-  const name = line.split('\t')[0] || '';
-  if (!/^[A-Za-z0-9._-]+$/.test(name)) throw new Error('无法取得当前 MySQL 二进制日志位置');
-  return name;
 }
 
 interface StoredFile { path: string; name: string; mtimeMs: number; size: number }
@@ -229,7 +251,7 @@ async function main(): Promise<void> {
   }
   try {
     if (mode === 'full') {
-      const baselineFile = await currentBinaryLog(config);
+      const recoveryChainId = randomUUID();
       const result = await createSignedFullBackup({
         databaseName: config.databaseName,
         signingKey: config.signingKey,
@@ -237,17 +259,23 @@ async function main(): Promise<void> {
         outputDir: DATABASE_AUTO_BACKUP_FULL_DIR,
         mysqldumpPath: config.mysqldumpPath,
         includeSourceData: true,
+        recoveryChainId,
       });
-      state = { ...state, binlogBaselineFile: baselineFile };
-      state = await archiveClosedBinaryLogs(config, state, baselineFile);
+      const baselineFile = result.binlogFile;
+      if (!baselineFile || !result.binlogPosition) throw new Error('自动全量备份未生成恢复链起点');
       state = {
         ...state,
+        binlogBaselineFile: baselineFile,
+        recoveryChainId,
         lastFullBackupAt: result.backupCompletedAt,
         lastFullFilename: result.filename,
         lastError: undefined,
         lastErrorAt: undefined,
         lastErrorType: undefined,
       };
+      // 全量包一旦生成即先成为事实基线；即便紧随其后的日志轮转失败，也不能让旧 V1 全量误接新链。
+      await writeState(state);
+      state = await archiveClosedBinaryLogs(config, state, baselineFile);
     } else if (mode === 'incremental') {
       // 没有成功全量时不存在可恢复的增量基线；等待首次全量完成，避免复制无用历史日志。
       if (state.binlogBaselineFile) {

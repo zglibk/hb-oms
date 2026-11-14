@@ -13,7 +13,7 @@ import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pipeline } from 'node:stream/promises';
 import { businessDateTime } from '../../common/utils/date-range.util';
-import { writeSignedBackupPackage } from './database-backup-format';
+import { inspectGzipSqlDump, writeSignedBackupPackage } from './database-backup-format';
 import { DATABASE_AUTO_BACKUP_LOCK_DIR } from './database-auto-backup.constants';
 
 export interface FullBackupOptions {
@@ -23,6 +23,7 @@ export interface FullBackupOptions {
   outputDir: string;
   mysqldumpPath?: string;
   includeSourceData?: boolean;
+  recoveryChainId?: string;
 }
 
 export interface FullBackupResult {
@@ -31,6 +32,9 @@ export interface FullBackupResult {
   size: number;
   backupStartedAt: string;
   backupCompletedAt: string;
+  binlogFile?: string;
+  binlogPosition?: number;
+  recoveryChainId?: string;
 }
 
 /**
@@ -121,16 +125,29 @@ export async function createSignedFullBackup(options: FullBackupOptions): Promis
     }
     await rename(dumpPartPath, dumpPath);
     const backupCompletedAt = businessDateTime(new Date());
+    const dumpInspection = await inspectGzipSqlDump(dumpPath, options.databaseName);
+    if (options.includeSourceData && (!dumpInspection.binlogFile || !dumpInspection.binlogPosition)) {
+      throw new Error('自动全量备份缺少可验证的 binlog 起始坐标');
+    }
+    if (options.includeSourceData && !/^[a-f0-9-]{36}$/i.test(options.recoveryChainId || '')) {
+      throw new Error('自动全量备份缺少有效的恢复链标识');
+    }
     await writeSignedBackupPackage(
       dumpPath,
       packagePartPath,
       {
-        formatVersion: 1,
+        formatVersion: 2,
         system: 'hb-oms',
         databaseName: options.databaseName,
         timezone: 'Asia/Shanghai',
         backupStartedAt,
         backupCompletedAt,
+        backupKind: options.includeSourceData ? 'automatic' : 'manual',
+        ...(options.includeSourceData ? {
+          binlogFile: dumpInspection.binlogFile,
+          binlogPosition: dumpInspection.binlogPosition,
+          recoveryChainId: options.recoveryChainId,
+        } : {}),
       },
       options.signingKey,
     );
@@ -143,6 +160,9 @@ export async function createSignedFullBackup(options: FullBackupOptions): Promis
       size: info.size,
       backupStartedAt,
       backupCompletedAt,
+      binlogFile: dumpInspection.binlogFile,
+      binlogPosition: dumpInspection.binlogPosition,
+      recoveryChainId: options.recoveryChainId,
     };
   } finally {
     await Promise.all([

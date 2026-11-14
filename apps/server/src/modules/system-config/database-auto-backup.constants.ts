@@ -42,6 +42,8 @@ export interface DatabaseAutoBackupConfigFile {
 export interface DatabaseAutoBackupStateFile {
   /** 最近一次成功全量备份开始时所在的 binlog 文件；增量归档从该文件起接续。 */
   binlogBaselineFile?: string;
+  /** V2 全量与其后增量共用；数据库还原后必须由新全量生成新链。 */
+  recoveryChainId?: string;
   lastFullBackupAt?: string;
   lastFullFilename?: string;
   lastIncrementalBackupAt?: string;

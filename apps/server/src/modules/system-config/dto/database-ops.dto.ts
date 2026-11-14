@@ -11,6 +11,7 @@ import {
   Max,
   MaxLength,
   Min,
+  ValidateIf,
 } from 'class-validator';
 
 export const DATABASE_OPS_ACTIONS = [
@@ -47,6 +48,21 @@ export class StartDatabaseRestoreDto {
   @IsString()
   @Equals('还原数据库')
   confirm: string;
+}
+
+/** 服务端恢复点只接受签名派生编号与固定恢复模式，绝不接受服务器文件名或路径。 */
+export class InspectServerRecoveryDto {
+  @IsString()
+  @Matches(/^[a-f0-9]{64}$/, { message: '服务器恢复点编号无效' })
+  recoveryPointId: string;
+
+  @IsIn(['latest', 'time', 'full'])
+  mode: 'latest' | 'time' | 'full';
+
+  @ValidateIf((item: InspectServerRecoveryDto) => item.mode === 'time')
+  @IsString()
+  @Matches(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/, { message: '指定恢复时间格式无效' })
+  targetTime?: string;
 }
 
 /** 页面已确认的软件源候选版本 + 高风险操作固定确认口令。 */

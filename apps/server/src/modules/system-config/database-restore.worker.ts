@@ -10,6 +10,13 @@ import {
   DATABASE_RESTORE_JOB_ROOT,
   DATABASE_RESTORE_MAINTENANCE_PATH,
 } from './database-restore.constants';
+import {
+  DATABASE_AUTO_BACKUP_CONFIG_PATH,
+  DATABASE_AUTO_BACKUP_FULL_SERVICE,
+  DATABASE_AUTO_BACKUP_LOCK_DIR,
+  DATABASE_AUTO_BACKUP_MARKER,
+  DATABASE_AUTO_BACKUP_STATE_PATH,
+} from './database-auto-backup.constants';
 
 const execFileAsync = promisify(execFile);
 
@@ -19,12 +26,24 @@ interface RestoreJobConfig {
   appRoot: string;
   serverRoot: string;
   mysqlPath: string;
+  mysqlbinlogPath: string;
   mysqldumpPath: string;
   pnpmPath: string;
   pm2Path: string;
   pm2Name: string;
   backupTime: string;
+  fullBackupTime: string;
   backupFormat: 'signed' | 'legacy';
+  recoverySource: 'upload' | 'server';
+  recoveryMode: 'full' | 'latest' | 'time';
+  binlogStartFile?: string;
+  binlogStartPosition?: number;
+  incrementalFiles: Array<{
+    filename: string;
+    size: number;
+    sha256: string;
+    copiedAt: string;
+  }>;
   originalFilename: string;
   operatorId: number | null;
   operatorName: string;
@@ -62,6 +81,32 @@ async function writeJsonAtomic(path: string, value: unknown): Promise<void> {
   const temp = `${path}.${process.pid}.tmp`;
   await writeFile(temp, JSON.stringify(value), { encoding: 'utf8', mode: 0o600 });
   await rename(temp, path);
+}
+
+async function invalidateAutomaticRecoveryChain(): Promise<void> {
+  let value: Record<string, unknown>;
+  try {
+    value = await readJson<Record<string, unknown>>(DATABASE_AUTO_BACKUP_STATE_PATH);
+  } catch (error: any) {
+    if (error?.code === 'ENOENT') return;
+    // 状态文件不是业务数据；损坏时以空状态重建，关键是绝不能让旧恢复链跨越本次还原。
+    value = {};
+  }
+  delete value.binlogBaselineFile;
+  delete value.recoveryChainId;
+  delete value.lastIncrementalBackupAt;
+  delete value.lastIncrementalFilename;
+  await writeJsonAtomic(DATABASE_AUTO_BACKUP_STATE_PATH, value);
+}
+
+async function startManagedAutomaticFullBackup(): Promise<void> {
+  try {
+    const config = await readJson<{ managedBy?: string; version?: number }>(DATABASE_AUTO_BACKUP_CONFIG_PATH);
+    if (config.managedBy !== DATABASE_AUTO_BACKUP_MARKER || config.version !== 1) return;
+    await run('/usr/bin/systemctl', ['start', '--no-block', DATABASE_AUTO_BACKUP_FULL_SERVICE], { timeout: 30_000 });
+  } catch {
+    // 自动备份未启用、配置已移除或 systemd 暂不可用时，不影响已经完成的数据库还原。
+  }
 }
 
 async function readJson<T>(path: string): Promise<T> {
@@ -112,10 +157,23 @@ async function dumpDatabase(config: RestoreJobConfig, credentialPath: string, ou
   }
 }
 
+async function assertRestoreSessionPrivileges(config: RestoreJobConfig, credentialPath: string): Promise<void> {
+  const result = await run(config.mysqlPath, [
+    `--defaults-extra-file=${credentialPath}`,
+    '--batch',
+    '--skip-column-names',
+    '--execute', 'SET SESSION sql_log_bin=0; SELECT @@SESSION.sql_log_bin;',
+  ], { timeout: 30_000 });
+  if (result.split(/\r?\n/).at(-1)?.trim() !== '0') {
+    throw new Error('数据库账号无法关闭当前还原会话的 binlog，已在改动数据库前终止');
+  }
+}
+
 async function importDatabase(config: RestoreJobConfig, credentialPath: string, inputPath: string): Promise<void> {
   const child = spawn(config.mysqlPath, [
     `--defaults-extra-file=${credentialPath}`,
     '--default-character-set=utf8mb4',
+    '--init-command=SET SESSION sql_log_bin=0',
   ], { stdio: ['pipe', 'ignore', 'pipe'] });
   let stderr = '';
   child.stderr.on('data', (chunk) => { stderr = (stderr + chunk.toString()).slice(-16_000); });
@@ -130,6 +188,62 @@ async function importDatabase(config: RestoreJobConfig, credentialPath: string, 
     ]);
   } catch (error) {
     child.kill('SIGTERM');
+    throw error;
+  }
+}
+
+async function replayBinaryLogs(
+  config: RestoreJobConfig,
+  credentialPath: string,
+  jobDir: string,
+): Promise<void> {
+  if (!config.incrementalFiles.length) return;
+  if (
+    !config.mysqlbinlogPath || !config.binlogStartFile ||
+    !Number.isSafeInteger(config.binlogStartPosition) || Number(config.binlogStartPosition) < 4
+  ) {
+    throw new Error('增量恢复任务缺少 mysqlbinlog 或起始坐标');
+  }
+  const files = config.incrementalFiles.map((item) => {
+    if (!/^[A-Za-z0-9._-]+$/.test(item.filename)) throw new Error('增量日志文件名无效');
+    return join(jobDir, 'binlogs', item.filename);
+  });
+  if (config.incrementalFiles[0].filename !== config.binlogStartFile) {
+    throw new Error('首个增量日志与全量备份起点不一致');
+  }
+  const binlogArgs = [
+    `--database=${config.databaseName}`,
+    `--start-position=${config.binlogStartPosition}`,
+    '--skip-gtids',
+    '--disable-log-bin',
+    ...(config.recoveryMode === 'time' ? [`--stop-datetime=${config.backupTime}`] : []),
+    ...files,
+  ];
+  const source = spawn(config.mysqlbinlogPath, binlogArgs, {
+    stdio: ['ignore', 'pipe', 'pipe'],
+    env: { ...process.env, TZ: 'Asia/Shanghai' },
+  });
+  const target = spawn(config.mysqlPath, [
+    `--defaults-extra-file=${credentialPath}`,
+    '--default-character-set=utf8mb4',
+  ], { stdio: ['pipe', 'ignore', 'pipe'] });
+  let sourceError = '';
+  let targetError = '';
+  source.stderr.on('data', (chunk) => { sourceError = (sourceError + chunk.toString()).slice(-16_000); });
+  target.stderr.on('data', (chunk) => { targetError = (targetError + chunk.toString()).slice(-16_000); });
+  const sourceExited = new Promise<void>((resolve, reject) => {
+    source.once('error', reject);
+    source.once('close', (code) => code === 0 ? resolve() : reject(new Error(sourceError || `mysqlbinlog 退出码 ${code}`)));
+  });
+  const targetExited = new Promise<void>((resolve, reject) => {
+    target.once('error', reject);
+    target.once('close', (code) => code === 0 ? resolve() : reject(new Error(targetError || `mysql 退出码 ${code}`)));
+  });
+  try {
+    await Promise.all([pipeline(source.stdout, target.stdin), sourceExited, targetExited]);
+  } catch (error) {
+    source.kill('SIGTERM');
+    target.kill('SIGTERM');
     throw error;
   }
 }
@@ -195,21 +309,39 @@ async function main(): Promise<void> {
   };
 
   try {
+    await update({ status: 'running', stage: 'precheck', progress: 5, message: '正在校验还原会话权限与数据库连接' });
+    await assertRestoreSessionPrivileges(config, credentialPath);
+
     await update({ status: 'running', stage: 'safety-backup', progress: 10, message: '正在自动备份还原前的当前数据库' });
     await dumpDatabase(config, credentialPath, safetyPath);
     safetyCreated = true;
 
-    await update({ stage: 'restore', progress: 35, message: `正在还原到 ${config.backupTime} 的完整备份` });
+    await update({ stage: 'restore', progress: 30, message: `正在导入 ${config.fullBackupTime} 的完整备份` });
     databaseChanged = true;
     await importDatabase(config, credentialPath, restorePath);
 
-    await update({ stage: 'migrate', progress: 65, message: '正在校准数据库结构迁移' });
+    if (config.incrementalFiles.length) {
+      await update({
+        stage: 'binlog-replay',
+        progress: 52,
+        message: `正在连续回放 ${config.incrementalFiles.length} 份增量日志至 ${config.backupTime}`,
+      });
+      await replayBinaryLogs(config, credentialPath, jobDir);
+    }
+
+    await update({ stage: 'migrate', progress: 68, message: '正在校准数据库结构迁移' });
     await run(config.pnpmPath, ['--filter', '@hb-oms/server', 'db:migrate'], {
       cwd: config.appRoot,
       timeout: 30 * 60 * 1000,
     });
 
-    await update({ stage: 'restart', progress: 82, message: '正在重启 OMS 后端并执行就绪检查' });
+    await update({ stage: 'ledger-verify', progress: 78, message: '正在核验订单台账与库存业务口径' });
+    await run(config.pnpmPath, ['--filter', '@hb-oms/server', 'verify:ledger'], {
+      cwd: config.appRoot,
+      timeout: 30 * 60 * 1000,
+    });
+
+    await update({ stage: 'restart', progress: 86, message: '正在重启 OMS 后端并执行就绪检查' });
     await run(config.pm2Path, ['restart', config.pm2Name, '--update-env'], {
       cwd: config.serverRoot,
       timeout: 120_000,
@@ -220,7 +352,7 @@ async function main(): Promise<void> {
       config,
       credentialPath,
       1,
-      `已从${config.backupFormat === 'signed' ? '签名备份包' : '旧版备份'}还原数据库，备份时间点 ${config.backupTime}`,
+      `已从${config.recoverySource === 'server' ? '服务器恢复点' : config.backupFormat === 'signed' ? '签名备份包' : '旧版备份'}还原数据库，恢复时间点 ${config.backupTime}，增量日志 ${config.incrementalFiles.length} 份`,
     ).catch(() => undefined);
     const completedAt = shanghaiNow();
     await update({
@@ -228,10 +360,15 @@ async function main(): Promise<void> {
       message: `数据库已安全还原到 ${config.backupTime}，结构迁移和就绪检查均已通过`,
       completedAt,
     });
+    await invalidateAutomaticRecoveryChain();
     await rm(DATABASE_RESTORE_MAINTENANCE_PATH, { force: true });
+    await rm(DATABASE_AUTO_BACKUP_LOCK_DIR, { recursive: true, force: true });
+    // 还原导入关闭了 sql_log_bin，原有增量链不可再跨越该时间点；自动备份启用时立即建立新全量基线。
+    await startManagedAutomaticFullBackup();
     await Promise.all([
       rm(credentialPath, { force: true }), rm(restorePath, { force: true }),
       rm(safetyPath, { force: true }), rm(jobPath, { force: true }),
+      rm(join(jobDir, 'binlogs'), { recursive: true, force: true }),
     ]);
   } catch (error) {
     const primaryError = errorText(error);
@@ -256,9 +393,11 @@ async function main(): Promise<void> {
           completedAt: shanghaiNow(), rollbackSucceeded: true,
         });
         await rm(DATABASE_RESTORE_MAINTENANCE_PATH, { force: true });
+        await rm(DATABASE_AUTO_BACKUP_LOCK_DIR, { recursive: true, force: true });
         await Promise.all([
           rm(credentialPath, { force: true }), rm(restorePath, { force: true }),
           rm(safetyPath, { force: true }), rm(jobPath, { force: true }),
+          rm(join(jobDir, 'binlogs'), { recursive: true, force: true }),
         ]);
         return;
       } catch (rollbackError) {
@@ -278,9 +417,11 @@ async function main(): Promise<void> {
       completedAt: shanghaiNow(), rollbackSucceeded: true,
     });
     await rm(DATABASE_RESTORE_MAINTENANCE_PATH, { force: true });
+    await rm(DATABASE_AUTO_BACKUP_LOCK_DIR, { recursive: true, force: true });
     await Promise.all([
       rm(credentialPath, { force: true }), rm(restorePath, { force: true }),
       rm(safetyPath, { force: true }), rm(jobPath, { force: true }),
+      rm(join(jobDir, 'binlogs'), { recursive: true, force: true }),
     ]);
     process.exitCode = 1;
   }

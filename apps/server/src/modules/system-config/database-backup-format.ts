@@ -14,7 +14,7 @@ const MAX_MANIFEST_SIZE = 64 * 1024;
 const SIGN_CONTEXT = 'hb-oms-database-backup-v1\0';
 
 export interface BackupManifestUnsigned {
-  formatVersion: 1;
+  formatVersion: 1 | 2;
   system: 'hb-oms';
   databaseName: string;
   timezone: 'Asia/Shanghai';
@@ -22,6 +22,13 @@ export interface BackupManifestUnsigned {
   backupCompletedAt: string;
   dumpSha256: string;
   dumpSize: number;
+  /** V2：区分独立手工全量与可接续 binlog 的服务器自动全量。 */
+  backupKind?: 'manual' | 'automatic';
+  /** V2 自动全量的一致性快照起点；还原增量链必须同时匹配文件与位置。 */
+  binlogFile?: string;
+  binlogPosition?: number;
+  /** V2 自动全量及其增量归档共用的不可复用链标识。 */
+  recoveryChainId?: string;
 }
 
 export interface BackupManifest extends BackupManifestUnsigned {
@@ -32,10 +39,12 @@ export interface BackupManifest extends BackupManifestUnsigned {
 export interface SqlDumpInspection {
   completedAt: string;
   uncompressedSize: number;
+  binlogFile?: string;
+  binlogPosition?: number;
 }
 
 function canonicalManifest(manifest: BackupManifestUnsigned): string {
-  return JSON.stringify({
+  const base = {
     formatVersion: manifest.formatVersion,
     system: manifest.system,
     databaseName: manifest.databaseName,
@@ -44,6 +53,14 @@ function canonicalManifest(manifest: BackupManifestUnsigned): string {
     backupCompletedAt: manifest.backupCompletedAt,
     dumpSha256: manifest.dumpSha256,
     dumpSize: manifest.dumpSize,
+  };
+  if (manifest.formatVersion === 1) return JSON.stringify(base);
+  return JSON.stringify({
+    ...base,
+    backupKind: manifest.backupKind,
+    ...(manifest.binlogFile ? { binlogFile: manifest.binlogFile } : {}),
+    ...(manifest.binlogPosition ? { binlogPosition: manifest.binlogPosition } : {}),
+    ...(manifest.recoveryChainId ? { recoveryChainId: manifest.recoveryChainId } : {}),
   });
 }
 
@@ -66,7 +83,7 @@ function assertManifestShape(value: unknown): asserts value is BackupManifest {
   const item = value as Partial<BackupManifest> | null;
   const datePattern = /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/;
   if (
-    !item || item.formatVersion !== 1 || item.system !== 'hb-oms' ||
+    !item || ![1, 2].includes(Number(item.formatVersion)) || item.system !== 'hb-oms' ||
     item.timezone !== 'Asia/Shanghai' || item.signatureAlgorithm !== 'HMAC-SHA256' ||
     typeof item.databaseName !== 'string' || !/^[A-Za-z0-9_$-]+$/.test(item.databaseName) ||
     typeof item.backupStartedAt !== 'string' || !datePattern.test(item.backupStartedAt) ||
@@ -76,6 +93,20 @@ function assertManifestShape(value: unknown): asserts value is BackupManifest {
     typeof item.signature !== 'string' || !/^[a-f0-9]{64}$/.test(item.signature)
   ) {
     throw new BadRequestException('备份包元数据格式无效，无法确认其来源和备份时间点');
+  }
+  if (item.formatVersion === 2) {
+    const automatic = item.backupKind === 'automatic';
+    if (
+      !['manual', 'automatic'].includes(String(item.backupKind)) ||
+      (automatic && (
+        typeof item.binlogFile !== 'string' || !/^[A-Za-z0-9._-]+$/.test(item.binlogFile) ||
+        typeof item.binlogPosition !== 'number' || !Number.isSafeInteger(item.binlogPosition) || item.binlogPosition < 4 ||
+        typeof item.recoveryChainId !== 'string' || !/^[a-f0-9-]{36}$/i.test(item.recoveryChainId)
+      )) ||
+      (!automatic && (item.binlogFile !== undefined || item.binlogPosition !== undefined || item.recoveryChainId !== undefined))
+    ) {
+      throw new BadRequestException('V2 备份包的恢复链元数据无效');
+    }
   }
 }
 
@@ -134,12 +165,16 @@ export async function isSignedBackupPackage(filePath: string): Promise<boolean> 
   }
 }
 
-export async function extractAndVerifySignedBackup(
+interface SignedBackupHeader {
+  manifest: BackupManifest;
+  payloadOffset: number;
+}
+
+async function readAndVerifySignedBackupHeader(
   packagePath: string,
-  dumpGzipPath: string,
   signingKey: string,
   expectedDatabaseName: string,
-): Promise<BackupManifest> {
+): Promise<SignedBackupHeader> {
   const handle = await open(packagePath, 'r');
   let manifest: BackupManifest;
   let payloadOffset: number;
@@ -183,6 +218,29 @@ export async function extractAndVerifySignedBackup(
   if (packageInfo.size - payloadOffset !== manifest.dumpSize) {
     throw new BadRequestException('备份包数据长度与签名元数据不一致，文件可能不完整');
   }
+  return { manifest, payloadOffset };
+}
+
+/** 仅读取并校验签名头与包长度，恢复点列表无需重复解压大型 SQL。 */
+export async function readAndVerifySignedBackupManifest(
+  packagePath: string,
+  signingKey: string,
+  expectedDatabaseName: string,
+): Promise<BackupManifest> {
+  return (await readAndVerifySignedBackupHeader(packagePath, signingKey, expectedDatabaseName)).manifest;
+}
+
+export async function extractAndVerifySignedBackup(
+  packagePath: string,
+  dumpGzipPath: string,
+  signingKey: string,
+  expectedDatabaseName: string,
+): Promise<BackupManifest> {
+  const { manifest, payloadOffset } = await readAndVerifySignedBackupHeader(
+    packagePath,
+    signingKey,
+    expectedDatabaseName,
+  );
   await pipeline(
     createReadStream(packagePath, { start: payloadOffset }),
     createWriteStream(dumpGzipPath, { mode: 0o600 }),
@@ -307,5 +365,17 @@ export async function inspectGzipSqlDump(
   if (!completedAt) {
     throw new BadRequestException('备份 SQL 缺少 mysqldump 完成时间，无法确认备份时间点与完整性');
   }
-  return { completedAt, uncompressedSize };
+  const sourceLine = head.match(
+    /--\s*CHANGE\s+(?:MASTER\s+TO|REPLICATION\s+SOURCE\s+TO)[^\r\n]*/i,
+  )?.[0] || '';
+  const binlogFile = /(?:MASTER|SOURCE)_LOG_FILE='([A-Za-z0-9._-]+)'/i.exec(sourceLine)?.[1];
+  const positionText = /(?:MASTER|SOURCE)_LOG_POS=(\d+)/i.exec(sourceLine)?.[1];
+  const binlogPosition = positionText ? Number(positionText) : undefined;
+  return {
+    completedAt,
+    uncompressedSize,
+    ...(binlogFile && Number.isSafeInteger(binlogPosition) && Number(binlogPosition) >= 4
+      ? { binlogFile, binlogPosition }
+      : {}),
+  };
 }

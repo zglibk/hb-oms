@@ -539,6 +539,23 @@ export interface DatabaseRestoreInspection {
   signatureVerified: boolean;
   expiresAt: string;
   warnings: string[];
+  source: 'upload' | 'server';
+  fullBackupTime: string;
+  recoveryMode: 'full' | 'latest' | 'time';
+  incrementalCount: number;
+  chainVerified: boolean;
+}
+
+export interface DatabaseServerRecoveryPoint {
+  id: string;
+  filename: string;
+  fullBackupTime: string;
+  recoverableUntil: string;
+  incrementalCount: number;
+  chainStatus: 'complete' | 'full-only' | 'broken';
+  chainMessage: string;
+  recommended: boolean;
+  formatVersion: 1 | 2;
 }
 
 export interface DatabaseRestoreJobStart {
@@ -679,6 +696,18 @@ export async function inspectDatabaseRestore(file: File): Promise<DatabaseRestor
   });
   return readDatabaseOpsResponse(response, '备份文件预检失败');
 }
+
+export const getDatabaseServerRecoveryPoints = () =>
+  request.get<any, DatabaseServerRecoveryPoint[]>('/api/system/config/database-ops/restore/server-points');
+
+export const inspectDatabaseServerRecovery = (data: {
+  recoveryPointId: string;
+  mode: 'latest' | 'time' | 'full';
+  targetTime?: string;
+}) => request.post<any, DatabaseRestoreInspection>(
+  '/api/system/config/database-ops/restore/server-inspect',
+  data,
+);
 
 export const startDatabaseRestore = (uploadId: string, confirm: string) =>
   request.post<any, DatabaseRestoreJobStart>(

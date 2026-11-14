@@ -8,7 +8,7 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { execFile } from 'node:child_process';
-import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import type { Dirent } from 'node:fs';
 import {
   chmod,
@@ -28,10 +28,24 @@ import { auditDisplayName } from '../../common/utils/audit.util';
 import { businessDateTime } from '../../common/utils/date-range.util';
 import {
   assertCompletionTimesConsistent,
+  type BackupManifest,
   extractAndVerifySignedBackup,
   inspectGzipSqlDump,
   isSignedBackupPackage,
+  readAndVerifySignedBackupManifest,
 } from './database-backup-format';
+import {
+  DATABASE_AUTO_BACKUP_FULL_DIR,
+  DATABASE_AUTO_BACKUP_STATE_PATH,
+  type DatabaseAutoBackupStateFile,
+} from './database-auto-backup.constants';
+import { acquireDatabaseBackupLock } from './database-full-backup';
+import {
+  type ArchivedBinlogEntry,
+  continuousBinlogChain,
+  readArchivedBinlogs,
+  sha256File,
+} from './database-recovery-chain';
 import {
   DATABASE_RESTORE_JOB_ROOT,
   DATABASE_RESTORE_MAINTENANCE_PATH,
@@ -53,6 +67,30 @@ export interface RestoreInspection {
   signatureVerified: boolean;
   expiresAt: string;
   warnings: string[];
+  source: 'upload' | 'server';
+  fullBackupTime: string;
+  recoveryMode: 'full' | 'latest' | 'time';
+  incrementalCount: number;
+  chainVerified: boolean;
+}
+
+export interface ServerRecoveryPoint {
+  id: string;
+  filename: string;
+  fullBackupTime: string;
+  recoverableUntil: string;
+  incrementalCount: number;
+  chainStatus: 'complete' | 'full-only' | 'broken';
+  chainMessage: string;
+  recommended: boolean;
+  formatVersion: 1 | 2;
+}
+
+interface RestoreIncrementalFile {
+  filename: string;
+  size: number;
+  sha256: string;
+  copiedAt: string;
 }
 
 export interface RestoreJobPublicState {
@@ -73,6 +111,21 @@ export interface RestoreJobPublicState {
 interface RestoreUploadMetadata extends RestoreInspection {
   createdAtEpoch: number;
   expiresAtEpoch: number;
+  dumpSha256: string;
+  binlogStartFile?: string;
+  binlogStartPosition?: number;
+  incrementalFiles: RestoreIncrementalFile[];
+}
+
+interface FullBackupCandidate {
+  id: string;
+  filename: string;
+  path: string;
+  size: number;
+  manifest: BackupManifest;
+  baselineFile?: string;
+  baselinePosition?: number;
+  recoveryChainId?: string;
 }
 
 interface RestoreJobState extends RestoreJobPublicState {
@@ -137,6 +190,97 @@ export class DatabaseRestoreService {
     return name || 'database-backup';
   }
 
+  private shanghaiEpoch(value: string): number {
+    return Date.parse(`${value.replace(' ', 'T')}+08:00`);
+  }
+
+  private recoveryPointId(filename: string, size: number, signature: string): string {
+    return createHmac('sha256', this.signingKey)
+      .update('hb-oms-server-recovery-point-v1\0')
+      .update(JSON.stringify([filename, size, signature]))
+      .digest('hex');
+  }
+
+  private async readAutoBackupState(): Promise<DatabaseAutoBackupStateFile> {
+    try {
+      return JSON.parse(await readFile(DATABASE_AUTO_BACKUP_STATE_PATH, 'utf8'));
+    } catch {
+      return {};
+    }
+  }
+
+  private async fullBackupCandidates(): Promise<FullBackupCandidate[]> {
+    const state = await this.readAutoBackupState();
+    const dirents = await readdir(DATABASE_AUTO_BACKUP_FULL_DIR, { withFileTypes: true }).catch((error: any) => {
+      if (error?.code === 'ENOENT') return [];
+      throw error;
+    });
+    const candidates: FullBackupCandidate[] = [];
+    for (const dirent of dirents) {
+      if (!dirent.isFile() || !/^[A-Za-z0-9_$-]+_full_\d{14}\.hbomsbak$/.test(dirent.name)) continue;
+      const path = join(DATABASE_AUTO_BACKUP_FULL_DIR, dirent.name);
+      try {
+        const info = await stat(path);
+        const manifest = await readAndVerifySignedBackupManifest(path, this.signingKey, this.databaseName);
+        const v2Automatic = manifest.formatVersion === 2 && manifest.backupKind === 'automatic';
+        const legacyCurrent = manifest.formatVersion === 1 && state.lastFullFilename === dirent.name;
+        candidates.push({
+          id: this.recoveryPointId(dirent.name, info.size, manifest.signature),
+          filename: dirent.name,
+          path,
+          size: info.size,
+          manifest,
+          baselineFile: v2Automatic ? manifest.binlogFile : legacyCurrent ? state.binlogBaselineFile : undefined,
+          baselinePosition: v2Automatic ? manifest.binlogPosition : undefined,
+          recoveryChainId: v2Automatic ? manifest.recoveryChainId : undefined,
+        });
+      } catch {
+        // 无法验证签名头的全量文件不作为可选恢复点暴露。
+      }
+    }
+    return candidates.sort((a, b) =>
+      this.shanghaiEpoch(b.manifest.backupCompletedAt) - this.shanghaiEpoch(a.manifest.backupCompletedAt));
+  }
+
+  async getServerRecoveryPoints(): Promise<ServerRecoveryPoint[]> {
+    this.assertSupported();
+    const [candidates, archived] = await Promise.all([
+      this.fullBackupCandidates(),
+      readArchivedBinlogs(this.databaseName, this.signingKey, false),
+    ]);
+    const points = candidates.map((candidate) => {
+      const chain = candidate.baselineFile
+        ? continuousBinlogChain(candidate.baselineFile, candidate.recoveryChainId, archived)
+        : {
+          status: 'full-only' as const,
+          message: candidate.manifest.formatVersion === 1
+            ? '旧版全量未登记恢复链起点，仅支持恢复到全量时间'
+            : '该全量备份不包含增量恢复链',
+          entries: [] as ArchivedBinlogEntry[],
+        };
+      // 链断裂时即使前半段看似连续，也不把它宣传为可恢复时间；该恢复点只保留全量能力。
+      const usableEntries = chain.status === 'complete' ? chain.entries : [];
+      const recoverableUntil = usableEntries.at(-1)?.metadata?.copiedAt
+        || candidate.manifest.backupCompletedAt;
+      return {
+        id: candidate.id,
+        filename: candidate.filename,
+        fullBackupTime: candidate.manifest.backupCompletedAt,
+        recoverableUntil,
+        incrementalCount: usableEntries.length,
+        chainStatus: chain.status,
+        chainMessage: chain.message,
+        recommended: false,
+        formatVersion: candidate.manifest.formatVersion,
+      };
+    });
+    const recommended = points
+      .filter((point) => point.chainStatus !== 'broken')
+      .sort((a, b) => this.shanghaiEpoch(b.recoverableUntil) - this.shanghaiEpoch(a.recoverableUntil))[0];
+    if (recommended) recommended.recommended = true;
+    return points;
+  }
+
   private legacyStartTime(filename: string): string {
     const escapedDb = this.databaseName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const match = new RegExp(`^${escapedDb}_full_(\\d{14})\\.sql\\.gz$`, 'i').exec(filename);
@@ -199,6 +343,145 @@ export class DatabaseRestoreService {
     }));
   }
 
+  async inspectServerRecovery(
+    recoveryPointId: string,
+    mode: 'latest' | 'time' | 'full',
+    targetTime?: string,
+  ): Promise<RestoreInspection> {
+    this.assertSupported();
+    await this.cleanupExpired();
+    let releaseLock: (() => Promise<void>) | undefined;
+    try {
+      releaseLock = await acquireDatabaseBackupLock('server-recovery-inspect');
+    } catch (error: any) {
+      if (String(error?.message || error).includes('已有数据库备份任务')) {
+        throw new ConflictException('自动或手动备份正在执行，请完成后再生成服务器恢复方案');
+      }
+      throw error;
+    }
+
+    const uploadId = randomUUID();
+    const uploadDir = join(DATABASE_RESTORE_UPLOAD_ROOT, uploadId);
+    const sourcePath = join(uploadDir, 'source.upload');
+    const dumpPath = join(uploadDir, 'restore.sql.gz');
+    try {
+      const candidate = (await this.fullBackupCandidates()).find((item) => item.id === recoveryPointId);
+      if (!candidate) throw new NotFoundException('服务器恢复点不存在或已被自动清理，请刷新后重试');
+      await mkdir(uploadDir, { recursive: false, mode: 0o700 });
+      await copyFile(candidate.path, sourcePath);
+      await chmod(sourcePath, 0o600);
+
+      const manifest = await extractAndVerifySignedBackup(
+        sourcePath,
+        dumpPath,
+        this.signingKey,
+        this.databaseName,
+      );
+      const dump = await inspectGzipSqlDump(dumpPath, this.databaseName);
+      assertCompletionTimesConsistent(manifest.backupCompletedAt, dump.completedAt, 24 * 60 * 60 * 1000);
+      if (
+        manifest.formatVersion === 2 && manifest.backupKind === 'automatic' &&
+        (manifest.binlogFile !== dump.binlogFile || manifest.binlogPosition !== dump.binlogPosition)
+      ) {
+        throw new BadRequestException('全量备份签名中的 binlog 起点与 SQL 快照不一致');
+      }
+
+      const baselineFile = dump.binlogFile;
+      const baselinePosition = dump.binlogPosition;
+      const recoveryChainId = manifest.formatVersion === 2 ? manifest.recoveryChainId : undefined;
+      const archived = await readArchivedBinlogs(this.databaseName, this.signingKey, true);
+      const chain = baselineFile
+        ? continuousBinlogChain(baselineFile, recoveryChainId, archived)
+        : { status: 'full-only' as const, message: '全量备份没有增量恢复坐标', entries: [] as ArchivedBinlogEntry[] };
+
+      let selectedEntries: ArchivedBinlogEntry[] = [];
+      let recoveryTargetTime = manifest.backupCompletedAt;
+      if (mode !== 'full') {
+        if (!baselineFile || !baselinePosition) {
+          throw new BadRequestException('该全量备份没有 binlog 起始坐标，只能恢复到全量时间点');
+        }
+        if (chain.status !== 'complete' || !chain.entries.length) {
+          throw new BadRequestException(`增量恢复链不可用：${chain.message}`);
+        }
+        if (mode === 'latest') {
+          selectedEntries = chain.entries;
+          recoveryTargetTime = selectedEntries.at(-1)!.metadata!.copiedAt;
+        } else {
+          const targetEpoch = this.shanghaiEpoch(targetTime || '');
+          const fullEpoch = this.shanghaiEpoch(manifest.backupCompletedAt);
+          const latestEpoch = this.shanghaiEpoch(chain.entries.at(-1)!.metadata!.copiedAt);
+          if (!Number.isFinite(targetEpoch) || targetEpoch <= fullEpoch || targetEpoch > latestEpoch) {
+            throw new BadRequestException(
+              `指定时间必须晚于全量时间 ${manifest.backupCompletedAt}，且不晚于 ${chain.entries.at(-1)!.metadata!.copiedAt}`,
+            );
+          }
+          const targetIndex = chain.entries.findIndex(
+            (entry) => this.shanghaiEpoch(entry.metadata!.copiedAt) >= targetEpoch,
+          );
+          if (targetIndex < 0) throw new BadRequestException('没有覆盖指定时间的连续增量日志');
+          selectedEntries = chain.entries.slice(0, targetIndex + 1);
+          recoveryTargetTime = targetTime!;
+        }
+      }
+
+      const incrementalFiles: RestoreIncrementalFile[] = [];
+      if (selectedEntries.length) {
+        const incrementalDir = join(uploadDir, 'binlogs');
+        await mkdir(incrementalDir, { recursive: false, mode: 0o700 });
+        for (const entry of selectedEntries) {
+          const destination = join(incrementalDir, entry.filename);
+          await copyFile(entry.path, destination);
+          await chmod(destination, 0o600);
+          incrementalFiles.push({
+            filename: entry.filename,
+            size: entry.size,
+            sha256: entry.metadata!.sha256,
+            copiedAt: entry.metadata!.copiedAt,
+          });
+        }
+      }
+
+      const now = Date.now();
+      const expiresAtEpoch = now + DATABASE_RESTORE_UPLOAD_TTL_MS;
+      const warnings = mode === 'latest'
+        ? ['“最新可用时间”只代表备份链完整，不代表最新业务操作一定正确；误删场景应改用事故前指定时间。']
+        : mode === 'time'
+          ? [`将只回放至 ${recoveryTargetTime}，该时间之后的日志事件不会写入数据库。`]
+          : ['仅恢复全量备份，不应用其后的增量日志。'];
+      const metadata: RestoreUploadMetadata = {
+        uploadId,
+        filename: candidate.filename,
+        fileSize: candidate.size + incrementalFiles.reduce((sum, item) => sum + item.size, 0),
+        databaseName: this.databaseName,
+        backupTime: recoveryTargetTime,
+        dumpCompletedAt: dump.completedAt,
+        format: 'signed',
+        signatureVerified: true,
+        expiresAt: businessDateTime(new Date(expiresAtEpoch)),
+        warnings,
+        source: 'server',
+        fullBackupTime: manifest.backupCompletedAt,
+        recoveryMode: mode,
+        incrementalCount: incrementalFiles.length,
+        chainVerified: true,
+        createdAtEpoch: now,
+        expiresAtEpoch,
+        dumpSha256: manifest.dumpSha256,
+        binlogStartFile: incrementalFiles.length ? baselineFile : undefined,
+        binlogStartPosition: incrementalFiles.length ? baselinePosition : undefined,
+        incrementalFiles,
+      };
+      await this.writeJsonAtomic(join(uploadDir, 'metadata.json'), metadata);
+      await rm(sourcePath, { force: true });
+      return metadata;
+    } catch (error) {
+      await rm(uploadDir, { recursive: true, force: true });
+      throw error;
+    } finally {
+      await releaseLock?.().catch(() => undefined);
+    }
+  }
+
   async inspectUpload(file: Express.Multer.File): Promise<RestoreInspection> {
     this.assertSupported();
     if (!file?.path || !file.size) throw new BadRequestException('请选择完整数据库备份文件');
@@ -215,6 +498,7 @@ export class DatabaseRestoreService {
       let signatureVerified = false;
       let backupTime: string;
       let dumpCompletedAt: string;
+      let dumpSha256: string;
       const warnings: string[] = [];
 
       if (await isSignedBackupPackage(sourcePath)) {
@@ -235,6 +519,7 @@ export class DatabaseRestoreService {
         signatureVerified = true;
         backupTime = manifest.backupCompletedAt;
         dumpCompletedAt = dump.completedAt;
+        dumpSha256 = manifest.dumpSha256;
         await rm(sourcePath, { force: true });
       } else {
         format = 'legacy';
@@ -248,6 +533,7 @@ export class DatabaseRestoreService {
         }
         backupTime = dump.completedAt;
         dumpCompletedAt = dump.completedAt;
+        dumpSha256 = await sha256File(dumpPath);
         warnings.push('这是旧版无签名 .sql.gz 备份；系统已完成文件名、目标库、SQL 完整性和转储完成时间交叉校验。');
       }
 
@@ -264,8 +550,15 @@ export class DatabaseRestoreService {
         signatureVerified,
         expiresAt: businessDateTime(new Date(expiresAtEpoch)),
         warnings,
+        source: 'upload',
+        fullBackupTime: backupTime,
+        recoveryMode: 'full',
+        incrementalCount: 0,
+        chainVerified: false,
         createdAtEpoch: now,
         expiresAtEpoch,
+        dumpSha256,
+        incrementalFiles: [],
       };
       await this.writeJsonAtomic(join(uploadDir, 'metadata.json'), metadata);
       return metadata;
@@ -305,14 +598,38 @@ export class DatabaseRestoreService {
     if (metadata.databaseName !== this.databaseName) {
       throw new BadRequestException('备份目标数据库与当前配置不一致');
     }
-    await stat(join(uploadDir, 'restore.sql.gz')).catch(() => {
+    const restorePath = join(uploadDir, 'restore.sql.gz');
+    await stat(restorePath).catch(() => {
       throw new NotFoundException('已校验的备份数据不存在，请重新上传');
     });
+    if (!/^[a-f0-9]{64}$/.test(metadata.dumpSha256) || await sha256File(restorePath) !== metadata.dumpSha256) {
+      throw new BadRequestException('完整备份在启动还原前的 SHA-256 复核失败');
+    }
+    if (!Array.isArray(metadata.incrementalFiles)) throw new BadRequestException('恢复方案中的增量日志清单无效');
+    if (metadata.incrementalFiles.length) {
+      if (
+        !metadata.binlogStartFile || !/^[A-Za-z0-9._-]+$/.test(metadata.binlogStartFile) ||
+        !Number.isSafeInteger(metadata.binlogStartPosition) || Number(metadata.binlogStartPosition) < 4
+      ) {
+        throw new BadRequestException('恢复方案中的 binlog 起始坐标无效');
+      }
+      for (const item of metadata.incrementalFiles) {
+        if (!/^[A-Za-z0-9._-]+$/.test(item.filename) || !/^[a-f0-9]{64}$/.test(item.sha256)) {
+          throw new BadRequestException('恢复方案中的增量日志标识无效');
+        }
+        const path = join(uploadDir, 'binlogs', item.filename);
+        const info = await stat(path).catch(() => null);
+        if (!info?.isFile() || info.size !== item.size || await sha256File(path) !== item.sha256) {
+          throw new BadRequestException(`增量日志 ${item.filename} 在启动还原前复核失败`);
+        }
+      }
+    }
 
     const [mysqlPath, mysqldumpPath, pnpmPath, pm2Path, systemdRunPath] = await Promise.all([
       this.findCommand('mysql'), this.findCommand('mysqldump'), this.findCommand('pnpm'),
       this.findCommand('pm2'), this.findCommand('systemd-run'),
     ]);
+    const mysqlbinlogPath = metadata.incrementalFiles.length ? await this.findCommand('mysqlbinlog') : '';
     const jobId = randomUUID();
     const restoreToken = randomBytes(32).toString('base64url');
     const tokenHash = createHash('sha256').update(restoreToken).digest('hex');
@@ -320,12 +637,23 @@ export class DatabaseRestoreService {
     const appRoot = (this.config.get<string>('OMS_APP_ROOT') || '/var/www/hb-oms/app').trim();
     const serverRoot = join(appRoot, 'apps/server');
     const startedAt = businessDateTime(new Date());
+    let releaseBackupLock: (() => Promise<void>) | undefined;
+
+    try {
+      releaseBackupLock = await acquireDatabaseBackupLock('database-restore');
+    } catch (error: any) {
+      if (String(error?.message || error).includes('已有数据库备份任务')) {
+        throw new ConflictException('已有数据库备份任务正在执行，请完成后再启动还原');
+      }
+      throw error;
+    }
 
     try {
       await writeFile(DATABASE_RESTORE_MAINTENANCE_PATH, JSON.stringify({ operation: 'restore', jobId, startedAt }), {
         encoding: 'utf8', mode: 0o600, flag: 'wx',
       });
     } catch (error: any) {
+      await releaseBackupLock?.().catch(() => undefined);
       if (error?.code === 'EEXIST') throw new ConflictException('已有数据库维护任务正在执行，请先等待其完成');
       throw error;
     }
@@ -339,12 +667,19 @@ export class DatabaseRestoreService {
         appRoot,
         serverRoot,
         mysqlPath,
+        mysqlbinlogPath,
         mysqldumpPath,
         pnpmPath,
         pm2Path,
         pm2Name: 'hb-oms-server',
         backupTime: metadata.backupTime,
+        fullBackupTime: metadata.fullBackupTime,
         backupFormat: metadata.format,
+        recoverySource: metadata.source,
+        recoveryMode: metadata.recoveryMode,
+        binlogStartFile: metadata.binlogStartFile,
+        binlogStartPosition: metadata.binlogStartPosition,
+        incrementalFiles: metadata.incrementalFiles,
         originalFilename: metadata.filename,
         operatorId: user.id ?? null,
         operatorName: auditDisplayName(user) || '超级管理员',
@@ -376,6 +711,8 @@ export class DatabaseRestoreService {
         workerPath,
         jobId,
       ], { timeout: 15_000, windowsHide: true, maxBuffer: 1024 * 1024 });
+      // 锁目录交由独立 worker 在成功或安全回滚后释放；critical 状态继续保留。
+      releaseBackupLock = undefined;
       return {
         jobId,
         restoreToken,
@@ -384,6 +721,7 @@ export class DatabaseRestoreService {
         originalFilename: metadata.filename,
       };
     } catch (error: any) {
+      await releaseBackupLock?.().catch(() => undefined);
       await rm(DATABASE_RESTORE_MAINTENANCE_PATH, { force: true });
       await rm(jobDir, { recursive: true, force: true }).catch(() => undefined);
       throw new InternalServerErrorException(`数据库还原任务启动失败：${String(error?.stderr || error?.message || error).slice(0, 500)}`);

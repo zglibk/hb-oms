@@ -33,6 +33,7 @@ import { SUPER_ADMIN_ROLE_CODE, SUPER_ADMIN_USERNAME } from '@hb-oms/shared';
 import { DatabaseOpsService } from './database-ops.service';
 import {
   ApplyDatabaseOpsDto,
+  InspectServerRecoveryDto,
   RunDatabaseAutoBackupDto,
   StartDatabaseRestoreDto,
   StartDatabaseUpgradeDto,
@@ -286,6 +287,26 @@ export class SystemConfigController {
   ) {
     this.assertSuperAdmin(user);
     await this.databaseOps.sendBackup(response);
+  }
+
+  /** 返回脱敏的服务器恢复点，不暴露或接受任何服务器路径。 */
+  @Get('database-ops/restore/server-points')
+  @RequirePermissions('system:danger')
+  getDatabaseServerRecoveryPoints(@CurrentUser() user: CurrentUserPayload) {
+    this.assertSuperAdmin(user);
+    return this.databaseRestore.getServerRecoveryPoints();
+  }
+
+  /** 依据固定目录中的恢复点生成已冻结、已完整校验的全量 + binlog 恢复方案。 */
+  @Post('database-ops/restore/server-inspect')
+  @RequirePermissions('system:danger')
+  @OperationLog('数据库运维', '预检服务器数据库恢复点')
+  inspectDatabaseServerRecovery(
+    @Body() dto: InspectServerRecoveryDto,
+    @CurrentUser() user: CurrentUserPayload,
+  ) {
+    this.assertSuperAdmin(user);
+    return this.databaseRestore.inspectServerRecovery(dto.recoveryPointId, dto.mode, dto.targetTime);
   }
 
   /** 上传灾备文件并在服务器端完成签名、摘要、目标库、SQL 与备份时间点预检。 */

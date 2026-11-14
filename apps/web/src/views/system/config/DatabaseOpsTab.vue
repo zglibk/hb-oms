@@ -283,7 +283,7 @@
         <div class="ops-card__header">
           <div class="ops-card__heading">
             <span class="ops-card__number">7</span>
-            <span class="ops-card__title">上传备份并灾备还原</span>
+            <span class="ops-card__title">数据库灾备还原</span>
           </div>
           <el-tag
             size="small"
@@ -292,7 +292,7 @@
           >{{ restoreStatusLabel }}</el-tag>
         </div>
         <div class="ops-card__desc">
-          仅用于系统迁移或数据库不可逆损坏等极端情景。上传后先校验签名、摘要、目标库、SQL 完整性和备份时间点；正式还原前会再自动备份当前数据库，失败时自动回滚。
+          仅用于系统迁移或数据库不可逆损坏等极端情景。可使用服务器中的连续恢复点，也可上传本机全量包；正式还原前会再次校验并备份当前数据库，失败时自动回滚。
         </div>
 
         <template v-if="restoreJob">
@@ -304,45 +304,109 @@
           <div class="restore-progress__message">{{ restoreJob.message }}</div>
           <div class="restore-progress__updated">最后更新：{{ restoreJob.updatedAt }}</div>
         </template>
-        <template v-else-if="restoreInspection">
-          <div class="restore-file">
+        <template v-else>
+          <el-tabs v-model="restoreSourceTab" class="restore-tabs">
+            <el-tab-pane label="服务器恢复点" name="server">
+              <div class="server-recovery-controls">
+                <el-select
+                  v-model="selectedRecoveryPointId"
+                  placeholder="请选择服务器全量恢复点"
+                  :loading="recoveryPointsLoading"
+                  :disabled="restoreInspecting"
+                >
+                  <el-option
+                    v-for="point in serverRecoveryPoints"
+                    :key="point.id"
+                    :value="point.id"
+                    :label="`${point.fullBackupTime} → ${point.recoverableUntil}${point.recommended ? '（推荐）' : ''}`"
+                  />
+                </el-select>
+                <el-button size="small" :loading="recoveryPointsLoading" @click="loadServerRecoveryPoints(true)">刷新恢复点</el-button>
+              </div>
+              <div v-if="selectedRecoveryPoint" class="recovery-point-summary">
+                <div><span>基础全量</span><strong>{{ selectedRecoveryPoint.fullBackupTime }}</strong></div>
+                <div><span>最晚可恢复</span><strong>{{ selectedRecoveryPoint.recoverableUntil }}</strong></div>
+                <div><span>连续增量</span><strong>{{ selectedRecoveryPoint.incrementalCount }} 份</strong></div>
+                <div>
+                  <span>恢复链</span>
+                  <el-tag size="small" :type="selectedRecoveryPoint.chainStatus === 'broken' ? 'danger' : selectedRecoveryPoint.chainStatus === 'complete' ? 'success' : 'info'">
+                    {{ selectedRecoveryPoint.chainStatus === 'complete' ? '连续' : selectedRecoveryPoint.chainStatus === 'broken' ? '不可用' : '仅全量' }}
+                  </el-tag>
+                </div>
+                <p>{{ selectedRecoveryPoint.chainMessage }}</p>
+              </div>
+              <el-empty v-else-if="!recoveryPointsLoading" :image-size="48" description="暂无可用的服务器全量备份" />
+
+              <div v-if="selectedRecoveryPoint" class="recovery-mode-row">
+                <span>恢复方式</span>
+                <el-radio-group v-model="serverRecoveryMode" size="small">
+                  <el-radio-button value="latest" :disabled="selectedRecoveryPoint.chainStatus !== 'complete'">最新可用时间</el-radio-button>
+                  <el-radio-button value="time" :disabled="selectedRecoveryPoint.chainStatus !== 'complete'">指定时间</el-radio-button>
+                  <el-radio-button value="full">仅全量</el-radio-button>
+                </el-radio-group>
+                <el-date-picker
+                  v-if="serverRecoveryMode === 'time'"
+                  v-model="serverRecoveryTargetTime"
+                  type="datetime"
+                  format="YYYY-MM-DD HH:mm:ss"
+                  value-format="YYYY-MM-DD HH:mm:ss"
+                  placeholder="选择事故发生前时间"
+                  :clearable="false"
+                />
+              </div>
+              <el-alert
+                v-if="serverRecoveryMode === 'latest' && selectedRecoveryPoint?.chainStatus === 'complete'"
+                type="warning"
+                :closable="false"
+                title="最新可用只代表日志链完整；若事故由误删或错误修改引起，请选择事故发生前的指定时间。"
+              />
+              <div class="restore-actions">
+                <el-button
+                  size="small"
+                  type="primary"
+                  :loading="restoreInspecting"
+                  :disabled="!selectedRecoveryPoint || (selectedRecoveryPoint.chainStatus === 'broken' && serverRecoveryMode !== 'full') || !status?.supported || maintenanceActive"
+                  @click="inspectSelectedServerRecovery"
+                >校验并生成恢复方案</el-button>
+              </div>
+            </el-tab-pane>
+            <el-tab-pane label="上传本机全量包" name="upload">
+              <div class="ops-card__summary">选择本系统生成的全量灾备包</div>
+              <ul class="ops-card__details">
+                <li>优先使用 .hbomsbak 签名备份包</li>
+                <li>旧版 .sql.gz 必须通过文件名、目标库和转储完成时间交叉校验</li>
+                <li>上传入口只恢复到全量时间点，不与服务器增量日志混合</li>
+              </ul>
+              <input
+                ref="restoreFileInput"
+                class="restore-file-input"
+                type="file"
+                accept=".hbomsbak,.sql.gz,application/gzip,application/octet-stream"
+                @change="onRestoreFileChange"
+              />
+              <el-button
+                size="small"
+                :loading="restoreInspecting"
+                :disabled="!status?.supported || maintenanceActive || restoreStarting || backingUp || !!busyAction"
+                @click="chooseRestoreFile"
+              >选择备份并校验</el-button>
+            </el-tab-pane>
+          </el-tabs>
+
+          <div v-if="restoreInspection" class="restore-file">
             <div><strong>{{ restoreInspection.filename }}</strong></div>
-            <div>目标库：{{ restoreInspection.databaseName }} · {{ formatFileSize(restoreInspection.fileSize) }}</div>
+            <div>来源：{{ restoreInspection.source === 'server' ? '服务器恢复点' : '上传全量包' }} · {{ formatFileSize(restoreInspection.fileSize) }}</div>
+            <div>基础全量：{{ restoreInspection.fullBackupTime }} · 连续增量：{{ restoreInspection.incrementalCount }} 份</div>
             <div>校验方式：{{ restoreInspection.signatureVerified ? '签名与 SHA-256 摘要已验证' : '旧版备份严格交叉校验' }}</div>
-            <div class="restore-file__time">备份时间点：<strong>{{ restoreInspection.backupTime }}</strong></div>
+            <div class="restore-file__time">目标恢复时间：<strong>{{ restoreInspection.backupTime }}</strong></div>
             <div v-for="warning in restoreInspection.warnings" :key="warning" class="restore-file__warning">{{ warning }}</div>
           </div>
+          <div v-if="restoreInspection" class="restore-actions">
+            <el-button size="small" type="danger" :disabled="restoreInspecting || restoreStarting" @click="restoreConfirmVisible = true">
+              进入还原确认
+            </el-button>
+          </div>
         </template>
-        <template v-else>
-          <div class="ops-card__summary">尚未选择灾备文件</div>
-          <ul class="ops-card__details">
-            <li>优先使用本系统生成的 .hbomsbak 签名备份包</li>
-            <li>兼容旧版 .sql.gz，但须通过文件名、目标库和转储完成时间交叉校验</li>
-          </ul>
-        </template>
-
-        <div class="ops-card__actions restore-actions">
-          <input
-            ref="restoreFileInput"
-            class="restore-file-input"
-            type="file"
-            accept=".hbomsbak,.sql.gz,application/gzip,application/octet-stream"
-            @change="onRestoreFileChange"
-          />
-          <el-button
-            size="small"
-            :loading="restoreInspecting"
-            :disabled="!status?.supported || maintenanceActive || restoreStarting || backingUp || !!busyAction"
-            @click="chooseRestoreFile"
-          >{{ restoreInspection ? '重新选择并校验' : '选择备份并校验' }}</el-button>
-          <el-button
-            v-if="restoreInspection"
-            size="small"
-            type="danger"
-            :disabled="restoreInspecting || restoreStarting"
-            @click="restoreConfirmVisible = true"
-          >进入还原确认</el-button>
-        </div>
       </el-card>
     </div>
 
@@ -420,9 +484,11 @@
           description="系统将先自动备份当前数据库，再进入维护模式执行还原；若还原或就绪检查失败，将自动恢复操作前数据库。"
         />
         <div class="restore-confirm">
-          <div>即将还原文件：<strong>{{ restoreInspection.filename }}</strong></div>
+          <div>基础全量备份：<strong>{{ restoreInspection.filename }}</strong></div>
+          <div>基础全量时间：<strong>{{ restoreInspection.fullBackupTime }}</strong></div>
+          <div>连续增量日志：<strong>{{ restoreInspection.incrementalCount }} 份</strong></div>
           <div class="restore-confirm__time">
-            即将还原到备份时间点：<strong>{{ restoreInspection.backupTime }}</strong>
+            即将恢复到目标时间：<strong>{{ restoreInspection.backupTime }}</strong>
           </div>
           <p>此时间点之后录入或变更的生产数据将被覆盖。请确认已通知所有用户停止操作，并已安排明确维护窗口。</p>
           <label for="restore-confirm-input">再次输入“还原数据库”确认：</label>
@@ -460,7 +526,9 @@ import {
   getDatabaseUpgradeStatus,
   getDatabaseRestoreStatus,
   getDatabaseOpsStatus,
+  getDatabaseServerRecoveryPoints,
   inspectDatabaseRestore,
+  inspectDatabaseServerRecovery,
   refreshDatabaseUpgradeInfo,
   runDatabaseAutoBackup,
   startDatabaseUpgrade,
@@ -471,6 +539,7 @@ import {
   type DatabaseUpgradeJobStatus,
   type DatabaseRestoreInspection,
   type DatabaseRestoreJobStatus,
+  type DatabaseServerRecoveryPoint,
 } from '@/api/system';
 import { formatDateTime } from '@/utils/date';
 
@@ -495,6 +564,12 @@ const restoreJob = ref<DatabaseRestoreJobStatus | null>(null);
 const restoreConfirmVisible = ref(false);
 const restoreConfirmText = ref('');
 const restoreFileInput = ref<HTMLInputElement>();
+const restoreSourceTab = ref<'server' | 'upload'>('server');
+const recoveryPointsLoading = ref(false);
+const serverRecoveryPoints = ref<DatabaseServerRecoveryPoint[]>([]);
+const selectedRecoveryPointId = ref('');
+const serverRecoveryMode = ref<'latest' | 'time' | 'full'>('latest');
+const serverRecoveryTargetTime = ref('');
 const checkingUpgrade = ref(false);
 const upgradeStarting = ref(false);
 const upgradeJob = ref<DatabaseUpgradeJobStatus | null>(null);
@@ -512,6 +587,9 @@ const canPickFile = computed(() =>
 const restoreActive = computed(() => !!restoreJob.value && ['queued', 'running'].includes(restoreJob.value.status));
 const upgradeActive = computed(() => !!upgradeJob.value && ['queued', 'running'].includes(upgradeJob.value.status));
 const maintenanceActive = computed(() => restoreActive.value || upgradeActive.value);
+const selectedRecoveryPoint = computed(() =>
+  serverRecoveryPoints.value.find((item) => item.id === selectedRecoveryPointId.value) || null,
+);
 const nextFullRunText = computed(() => {
   const value = status.value?.autoBackup.nextFullRun;
   return value ? formatDateTime(value) : '等待定时器';
@@ -958,6 +1036,52 @@ function formatFileSize(size: number): string {
   return `${(size / 1024 / 1024 / 1024).toFixed(2)} GiB`;
 }
 
+async function loadServerRecoveryPoints(showMessage = false) {
+  if (recoveryPointsLoading.value) return;
+  recoveryPointsLoading.value = true;
+  try {
+    const points = await getDatabaseServerRecoveryPoints();
+    serverRecoveryPoints.value = points;
+    const current = points.find((item) => item.id === selectedRecoveryPointId.value);
+    const selected = current || points.find((item) => item.recommended) || points[0];
+    selectedRecoveryPointId.value = selected?.id || '';
+    if (selected) {
+      serverRecoveryTargetTime.value = selected.recoverableUntil;
+      if (selected.chainStatus !== 'complete' && serverRecoveryMode.value !== 'full') {
+        serverRecoveryMode.value = 'full';
+      }
+    }
+    if (showMessage) ElMessage.success(points.length ? `已刷新 ${points.length} 个服务器恢复点` : '服务器暂无可用全量备份');
+  } catch (error: any) {
+    if (showMessage) ElMessage.error(error?.message || '服务器恢复点读取失败');
+  } finally {
+    recoveryPointsLoading.value = false;
+  }
+}
+
+async function inspectSelectedServerRecovery() {
+  const point = selectedRecoveryPoint.value;
+  if (!point || restoreInspecting.value) return;
+  if (serverRecoveryMode.value === 'time' && !serverRecoveryTargetTime.value) {
+    ElMessage.warning('请选择事故发生前的目标恢复时间');
+    return;
+  }
+  restoreInspecting.value = true;
+  restoreInspection.value = null;
+  try {
+    restoreInspection.value = await inspectDatabaseServerRecovery({
+      recoveryPointId: point.id,
+      mode: serverRecoveryMode.value,
+      ...(serverRecoveryMode.value === 'time' ? { targetTime: serverRecoveryTargetTime.value } : {}),
+    });
+    ElMessage.success(`恢复链已完整校验，可恢复至 ${restoreInspection.value.backupTime}`);
+  } catch (error: any) {
+    ElMessage.error(error?.message || '服务器恢复点校验失败');
+  } finally {
+    restoreInspecting.value = false;
+  }
+}
+
 function chooseRestoreFile() {
   restoreFileInput.value?.click();
 }
@@ -1050,10 +1174,30 @@ function resumeRestorePolling(): boolean {
   return false;
 }
 
+watch(restoreSourceTab, (source) => {
+  if (restoreInspection.value && restoreInspection.value.source !== source) restoreInspection.value = null;
+});
+watch(selectedRecoveryPointId, () => {
+  const point = selectedRecoveryPoint.value;
+  if (!point) return;
+  serverRecoveryTargetTime.value = point.recoverableUntil;
+  if (point.chainStatus !== 'complete') serverRecoveryMode.value = 'full';
+  if (restoreInspection.value?.source === 'server') restoreInspection.value = null;
+});
+watch(serverRecoveryMode, () => {
+  if (restoreInspection.value?.source === 'server') restoreInspection.value = null;
+});
+watch(serverRecoveryTargetTime, () => {
+  if (restoreInspection.value?.source === 'server' && serverRecoveryMode.value === 'time') {
+    restoreInspection.value = null;
+  }
+});
+
 watch(() => props.active, (active) => {
   if (active) {
     startAutoBackupCountdown();
     if (!loaded.value) void loadStatus();
+    if (!serverRecoveryPoints.value.length) void loadServerRecoveryPoints();
   } else {
     stopAutoBackupCountdown();
   }
@@ -1062,6 +1206,7 @@ onMounted(() => {
   const upgrading = resumeUpgradePolling();
   const restoring = upgrading ? false : resumeRestorePolling();
   if (props.active) startAutoBackupCountdown();
+  if (props.active && !restoring) void loadServerRecoveryPoints();
   if (props.active && !upgrading && !restoring) void loadStatus();
 });
 onBeforeUnmount(() => {
@@ -1150,8 +1295,22 @@ onBeforeUnmount(() => {
 .upgrade-confirm__versions { margin-top: 8px; color: var(--el-color-warning-dark-2); font-size: 14px; }
 .upgrade-confirm__versions span { margin: 0 8px; }
 .save-hint { margin-top: 14px; }
-.restore-card { border-color: var(--el-color-danger-light-5); }
+.restore-card { grid-column: 1 / -1; border-color: var(--el-color-danger-light-5); }
 .database-ops :deep(.restore-card .ops-card__desc) { min-height: auto; }
+.restore-tabs { margin-top: 2px; }
+.server-recovery-controls { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+.server-recovery-controls :deep(.el-select) { flex: 1; min-width: 0; }
+.recovery-point-summary {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 7px 18px;
+  margin-bottom: 10px; padding: 10px 12px; border-radius: 4px; background: var(--el-fill-color-light);
+  color: var(--el-text-color-regular); font-size: 12px;
+}
+.recovery-point-summary > div { display: flex; justify-content: space-between; gap: 12px; }
+.recovery-point-summary span { color: var(--el-text-color-secondary); }
+.recovery-point-summary p { grid-column: 1 / -1; margin: 0; color: var(--el-text-color-secondary); }
+.recovery-mode-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin: 10px 0; font-size: 12px; }
+.recovery-mode-row > span { color: var(--el-text-color-secondary); }
+.recovery-mode-row :deep(.el-date-editor) { width: 210px; }
 .restore-file {
   margin: 4px 0 14px; padding: 10px 12px; border-radius: 4px;
   background: var(--el-fill-color-light); color: var(--el-text-color-regular);
@@ -1170,9 +1329,12 @@ onBeforeUnmount(() => {
 .restore-confirm label { display: block; margin-bottom: 4px; font-weight: 600; }
 @media (max-width: 900px) {
   .ops-grid { grid-template-columns: 1fr; }
-  .upgrade-card, .backup-card { grid-column: auto; }
+  .upgrade-card, .backup-card, .restore-card { grid-column: auto; }
   .upgrade-versions { grid-template-columns: 1fr; }
   .backup-layout, .backup-settings, .backup-status-grid { grid-template-columns: 1fr; }
+  .recovery-point-summary { grid-template-columns: 1fr; }
+  .recovery-point-summary p { grid-column: auto; }
+  .server-recovery-controls { align-items: stretch; flex-direction: column; }
   .ops-platform { display: block; margin: 4px 0 0; }
 }
 </style>
