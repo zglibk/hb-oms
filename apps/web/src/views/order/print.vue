@@ -121,7 +121,7 @@
             </tr>
             <tr class="total-row">
               <!-- 合并「数量」之前的所有列：停用客户图号时少一列，故 6 → 5 -->
-              <td :colspan="customerDrawingNoEnabled ? 6 : 5" class="c"><b>产品订单数合计</b></td>
+              <td :colspan="customerDrawingNoEnabled ? 6 : 5" class="c"><b>成品订单数合计</b></td>
               <td class="c num"><b>{{ totalQty }}</b></td>
               <td colspan="4"></td>
             </tr>

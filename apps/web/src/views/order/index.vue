@@ -116,7 +116,7 @@
                     <th v-if="customerDrawingNoEnabled">客户图号</th>
                     <th>产品代码</th>
                     <th>产品名称</th>
-                    <th>组型号</th>
+                    <th>组类型</th>
                     <th v-if="productRequirementEnabled">产品要求描述</th>
                     <th>规格</th>
                     <th>数量</th>
@@ -135,7 +135,7 @@
                       <td v-if="gi === 0" :rowspan="p.partGroups.length" class="eg-center">{{ sanitizeItemCode(p.itemNo) || '—' }}</td>
                       <td v-if="gi === 0" :rowspan="p.partGroups.length">{{ p.productName || '—' }}</td>
                       <td>
-                        {{ productModelWithoutItemCode(g.productModel, p.itemNo) || '—' }}
+                        {{ partGroupLabel(g.groupType) || '—' }}
                         <!-- 分体出货：该行按部件组构成分体包装出货（不组装成整品），只在首组行标一次 -->
                         <el-tag v-if="p.isSplit && gi === 0" size="small" type="warning" disable-transitions>分体</el-tag>
                       </td>
@@ -280,8 +280,8 @@ import {
   PRODUCT_TYPE_OPTIONS,
   RAIL_SECTION_OPTIONS,
   partTypeLabel,
+  partGroupLabel,
   sideLabel,
-  productModelWithoutItemCode,
   sanitizeItemCode,
 } from '@/constants/dict';
 import { loadDict } from '@/composables/useDict';
