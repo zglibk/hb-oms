@@ -220,8 +220,8 @@
             <div v-if="status.autoBackup.enabled" class="backup-status-grid">
               <div><span>最近全量</span><strong>{{ status.autoBackup.lastFullBackupAt || '尚未执行' }}</strong></div>
               <div><span>最近增量</span><strong>{{ status.autoBackup.lastIncrementalBackupAt || '尚未执行' }}</strong></div>
-              <div><span>下次全量</span><strong>{{ status.autoBackup.nextFullRun || '等待定时器' }}</strong></div>
-              <div><span>下次增量</span><strong>{{ status.autoBackup.nextIncrementalRun || '等待定时器' }}</strong></div>
+              <div><span>下次全量</span><strong>{{ nextFullRunText }}</strong></div>
+              <div><span>下次增量</span><strong>{{ nextIncrementalCountdown }}</strong></div>
               <div><span>服务器文件</span><strong>全量 {{ status.autoBackup.fullBackupCount }} · 日志 {{ status.autoBackup.incrementalBackupCount }}</strong></div>
               <div><span>占用空间</span><strong>{{ formatFileSize(status.autoBackup.storageBytes) }}</strong></div>
             </div>
@@ -472,6 +472,7 @@ import {
   type DatabaseRestoreInspection,
   type DatabaseRestoreJobStatus,
 } from '@/api/system';
+import { formatDateTime } from '@/utils/date';
 
 const props = defineProps<{ active: boolean }>();
 const status = ref<DatabaseOpsStatus | null>(null);
@@ -485,6 +486,7 @@ const autoBackupTime = ref('06:00');
 const autoBackupInterval = ref(30);
 const autoBackupSettingsDirty = ref(false);
 const autoBackupIntervalOptions = [15, 30, 60, 120, 180, 360, 720, 1440];
+const autoBackupCountdownNow = ref(Date.now());
 const loaded = ref(false);
 const restoreInspecting = ref(false);
 const restoreStarting = ref(false);
@@ -500,6 +502,8 @@ const upgradeConfirmVisible = ref(false);
 const upgradeConfirmText = ref('');
 let restorePollTimer: number | undefined;
 let upgradePollTimer: number | undefined;
+let autoBackupCountdownTimer: number | undefined;
+let refreshedExpiredIncrementalTarget = '';
 const RESTORE_SESSION_KEY = 'hb_oms_database_restore_job';
 const UPGRADE_SESSION_KEY = 'hb_oms_database_upgrade_job';
 const canPickFile = computed(() =>
@@ -508,6 +512,28 @@ const canPickFile = computed(() =>
 const restoreActive = computed(() => !!restoreJob.value && ['queued', 'running'].includes(restoreJob.value.status));
 const upgradeActive = computed(() => !!upgradeJob.value && ['queued', 'running'].includes(upgradeJob.value.status));
 const maintenanceActive = computed(() => restoreActive.value || upgradeActive.value);
+const nextFullRunText = computed(() => {
+  const value = status.value?.autoBackup.nextFullRun;
+  return value ? formatDateTime(value) : '等待定时器';
+});
+const nextIncrementalCountdown = computed(() => {
+  const value = status.value?.autoBackup.nextIncrementalRun;
+  if (!value) return '等待定时器';
+  const target = Date.parse(value);
+  if (!Number.isFinite(target)) return '等待定时器';
+  const remaining = Math.max(0, Math.ceil((target - autoBackupCountdownNow.value) / 1000));
+  if (remaining <= 0) return '即将执行';
+  const days = Math.floor(remaining / 86400);
+  const hours = Math.floor((remaining % 86400) / 3600);
+  const minutes = Math.floor((remaining % 3600) / 60);
+  const seconds = remaining % 60;
+  const parts: string[] = [];
+  if (days) parts.push(`${days} 天`);
+  if (hours || days) parts.push(`${hours} 小时`);
+  if (minutes || hours || days) parts.push(`${minutes} 分`);
+  parts.push(`${seconds} 秒`);
+  return parts.join(' ');
+});
 const upgradeStatusLabel = computed(() => {
   if (upgradeJob.value) {
     const names: Record<string, string> = {
@@ -578,6 +604,34 @@ const OpsCard = defineComponent({
     });
   },
 });
+
+function tickAutoBackupCountdown() {
+  autoBackupCountdownNow.value = Date.now();
+  const value = status.value?.autoBackup.nextIncrementalRun || '';
+  const target = Date.parse(value);
+  if (
+    value
+    && Number.isFinite(target)
+    && target <= autoBackupCountdownNow.value
+    && refreshedExpiredIncrementalTarget !== value
+  ) {
+    refreshedExpiredIncrementalTarget = value;
+    window.setTimeout(() => {
+      if (props.active) void loadStatus();
+    }, 1_500);
+  }
+}
+
+function startAutoBackupCountdown() {
+  if (autoBackupCountdownTimer) return;
+  tickAutoBackupCountdown();
+  autoBackupCountdownTimer = window.setInterval(tickAutoBackupCountdown, 1_000);
+}
+
+function stopAutoBackupCountdown() {
+  if (autoBackupCountdownTimer) window.clearInterval(autoBackupCountdownTimer);
+  autoBackupCountdownTimer = undefined;
+}
 
 async function loadStatus() {
   loading.value = true;
@@ -997,14 +1051,21 @@ function resumeRestorePolling(): boolean {
 }
 
 watch(() => props.active, (active) => {
-  if (active && !loaded.value) void loadStatus();
+  if (active) {
+    startAutoBackupCountdown();
+    if (!loaded.value) void loadStatus();
+  } else {
+    stopAutoBackupCountdown();
+  }
 });
 onMounted(() => {
   const upgrading = resumeUpgradePolling();
   const restoring = upgrading ? false : resumeRestorePolling();
+  if (props.active) startAutoBackupCountdown();
   if (props.active && !upgrading && !restoring) void loadStatus();
 });
 onBeforeUnmount(() => {
+  stopAutoBackupCountdown();
   clearRestorePoll();
   clearUpgradePoll();
 });
@@ -1047,6 +1108,8 @@ onBeforeUnmount(() => {
 .backup-section code { padding: 1px 4px; border-radius: 3px; background: var(--el-fill-color-light); }
 .backup-section__title { color: var(--el-text-color-primary); font-size: 13px; font-weight: 600; }
 .backup-section__title-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.automatic-backup,
+.automatic-backup :deep(*) { font-weight: 400; }
 .manual-backup { display: flex; flex-direction: column; }
 .manual-backup > .el-button { align-self: flex-start; margin-top: auto; }
 .backup-settings {

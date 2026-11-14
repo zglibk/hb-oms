@@ -165,10 +165,20 @@ export class DatabaseAutoBackupService {
   }
 
   private async nextTimerRun(timer: string): Promise<string> {
-    const value = await this.run('systemctl', [
-      'show', timer, '--property=NextElapseUSecRealtime', '--value',
+    const output = await this.run('systemctl', [
+      'list-timers', timer, '--all', '--no-pager', '--output=json',
     ]).catch(() => '');
-    return value && value !== 'n/a' ? value : '';
+    if (!output) return '';
+    try {
+      const rows = JSON.parse(output) as Array<{ unit?: string; next?: number | string | null }>;
+      const row = rows.find((item) => item.unit === timer) ?? rows[0];
+      const nextMicros = Number(row?.next ?? 0);
+      if (!Number.isFinite(nextMicros) || nextMicros <= 0) return '';
+      const next = new Date(Math.floor(nextMicros / 1000));
+      return Number.isNaN(next.getTime()) ? '' : next.toISOString();
+    } catch {
+      return '';
+    }
   }
 
   private async binaryLogStatus(): Promise<{ enabled: boolean; serverId: number; basename: string }> {
