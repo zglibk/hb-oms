@@ -28,12 +28,25 @@ export class ChangelogService {
    * 排序与更新日志时间轴保持一致；同日同排序值时用 id 保证结果稳定。
    */
   async findLatestVersion(): Promise<{ version: string | null }> {
-    const latest = await this.repo.findOne({
-      select: { version: true },
+    const latest = await this.findLatestEnabled();
+    return { version: latest?.version ?? null };
+  }
+
+  /**
+   * 最新一条启用更新日志，是登录页版本号与「关于系统」当前版本的共同事实源。
+   * 只选展示所需字段，避免把审计信息带入跨模块只读接口。
+   */
+  findLatestEnabled(): Promise<Changelog | null> {
+    return this.repo.findOne({
+      select: {
+        version: true,
+        title: true,
+        content: true,
+        releasedAt: true,
+      },
       where: { status: 1 },
       order: { releasedAt: 'DESC', sort: 'DESC', id: 'DESC' },
     });
-    return { version: latest?.version ?? null };
   }
 
   /**

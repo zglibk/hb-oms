@@ -199,6 +199,13 @@
                   <span class="user-panel__label">个人中心</span>
                   <el-icon class="user-panel__arrow" aria-hidden="true"><ArrowRight /></el-icon>
                 </button>
+                <button type="button" class="user-panel__item" @click="goAbout">
+                  <span class="user-panel__icon">
+                    <el-icon aria-hidden="true"><InfoFilled /></el-icon>
+                  </span>
+                  <span class="user-panel__label">关于系统</span>
+                  <el-icon class="user-panel__arrow" aria-hidden="true"><ArrowRight /></el-icon>
+                </button>
               </nav>
 
               <!-- 退出：底部独立危险操作 -->
@@ -557,7 +564,7 @@ const tourSteps = computed(() => {
     title: '随时求助',
     description:
       '忘了怎么操作？点这里打开「操作手册」——章节顺序和刚才这一遍完全对应，'
-      + '每章都有字段说明和常见问题。想再看一遍本引导，同样在这里点「新手引导」。祝使用顺利！',
+      + '每章都有字段说明和常见问题。想再看一遍可点「新手引导」，系统版本、运行状态与维护说明可在「关于系统」查看。祝使用顺利！',
     target: () => document.querySelector('[data-tour="user-info"]') as HTMLElement,
   });
   return steps;
@@ -605,6 +612,11 @@ function onFinishTour() {
 function goProfile() {
   userPopoverVisible.value = false;
   router.push('/profile');
+}
+
+function goAbout() {
+  userPopoverVisible.value = false;
+  router.push('/about');
 }
 
 async function onLogout() {

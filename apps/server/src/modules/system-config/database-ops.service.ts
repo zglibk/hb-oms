@@ -7,9 +7,8 @@ import {
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { DataSource } from 'typeorm';
-import { execFile, spawn } from 'node:child_process';
-import { createGzip } from 'node:zlib';
-import { createReadStream, createWriteStream } from 'node:fs';
+import { execFile } from 'node:child_process';
+import { createReadStream } from 'node:fs';
 import {
   chmod,
   mkdir,
@@ -21,14 +20,12 @@ import {
   writeFile,
 } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { basename, join } from 'node:path';
-import { pipeline } from 'node:stream/promises';
+import { join } from 'node:path';
 import { promisify } from 'node:util';
 import type { Response } from 'express';
 import type { DatabaseOpsAction } from './dto/database-ops.dto';
-import { businessDateTime } from '../../common/utils/date-range.util';
-import { writeSignedBackupPackage } from './database-backup-format';
 import { DATABASE_RESTORE_MAINTENANCE_PATH } from './database-restore.constants';
+import { acquireDatabaseBackupLock, createSignedFullBackup } from './database-full-backup';
 
 const execFileAsync = promisify(execFile);
 
@@ -320,7 +317,10 @@ export class DatabaseOpsService {
     const watchdogApplied = credentialApplied || scriptApplied || serviceApplied || timerApplied;
     const watchdogHealthy = credentialApplied && scriptApplied && serviceApplied
       && timerApplied && timerEnabled && timerActive;
-    const localBindHealthy = bindApplied && ['127.0.0.1', 'localhost', '::1'].includes(bindAddress);
+    const configuredHost = (this.config.get<string>('DB_HOST') || '').trim().toLowerCase();
+    const localBindHealthy = bindApplied
+      && ['127.0.0.1', '::1'].includes(configuredHost)
+      && bindAddress === configuredHost;
 
     return {
       supported,
@@ -542,8 +542,11 @@ fi
       throw new BadRequestException('请输入正确的确认口令「限制本机」');
     }
     const host = (this.config.get<string>('DB_HOST') || '').trim().toLowerCase();
-    if (!['127.0.0.1', 'localhost', '::1'].includes(host)) {
-      throw new BadRequestException(`当前应用通过 ${host || '未知地址'} 连接数据库，限制为本机将导致系统离线，已拒绝执行`);
+    if (!['127.0.0.1', '::1'].includes(host)) {
+      throw new BadRequestException(
+        `当前 DB_HOST 为 ${host || '未配置'}；为避免 localhost 的 IPv4/IPv6 解析不确定性，` +
+        '请先明确配置为 127.0.0.1 或 ::1，再启用内部访问限制',
+      );
     }
     const remoteConnections = await this.remoteConnectionCount();
     if (remoteConnections > 0) {
@@ -552,7 +555,8 @@ fi
 
     const existing = await this.managedExistingPaths([MYSQL_LOCAL_BIND_PATH], 'MySQL 本机监听配置');
     const previous = existing.length ? await this.readText(MYSQL_LOCAL_BIND_PATH) : '';
-    const content = `${OPS_MARKER}\n[mysqld]\nbind-address=127.0.0.1\nmysqlx-bind-address=127.0.0.1\n`;
+    // 监听地址必须与应用实际连接地址完全一致，不能再出现 DB_HOST=::1、MySQL 却只监听 IPv4 的情况。
+    const content = `${OPS_MARKER}\n[mysqld]\nbind-address=${host}\nmysqlx-bind-address=${host}\n`;
     await this.writeManagedFile(MYSQL_LOCAL_BIND_PATH, content, 0o644);
     try {
       await this.run('mysqld', ['--validate-config'], 30_000);
@@ -607,75 +611,19 @@ fi
     const workDir = await mkdtemp(join(tmpdir(), 'hb-oms-backup-'));
     await chmod(workDir, 0o700);
     const credentialPath = join(workDir, 'client.cnf');
-    const backupStartedAt = businessDateTime(new Date());
-    const stamp = backupStartedAt.replace(/[-: ]/g, '');
-    const filename = `${this.databaseName}_full_${stamp}.hbomsbak`;
-    const dumpPartPath = join(workDir, 'database.sql.gz.part');
-    const dumpPath = join(workDir, 'database.sql.gz');
-    const partPath = join(workDir, `${filename}.part`);
-    const filePath = join(workDir, filename);
     const cleanup = () => rm(workDir, { recursive: true, force: true });
 
     try {
       await writeFile(credentialPath, this.createMysqlCredentialContent(), { encoding: 'utf8', mode: 0o600 });
       await chmod(credentialPath, 0o600);
-      const args = [
-        `--defaults-extra-file=${credentialPath}`,
-        '--single-transaction',
-        '--quick',
-        '--routines',
-        '--triggers',
-        '--events',
-        '--hex-blob',
-        '--no-tablespaces',
-        '--set-gtid-purged=OFF',
-        '--default-character-set=utf8mb4',
-        '--add-drop-database',
-        '--databases',
-        this.databaseName,
-      ];
-      const child = spawn('mysqldump', args, { stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true });
-      let stderr = '';
-      child.stderr?.on('data', (chunk) => {
-        stderr = (stderr + chunk.toString()).slice(-16_000);
-      });
-      const exitPromise = new Promise<void>((resolve, reject) => {
-        child.once('error', reject);
-        child.once('close', (code) => {
-          if (code === 0) resolve();
-          else reject(new Error(stderr.trim() || `mysqldump 退出码 ${code}`));
-        });
-      });
-      const output = createWriteStream(dumpPartPath, { mode: 0o600 });
-      try {
-        await Promise.all([
-          pipeline(child.stdout!, createGzip({ level: 6 }), output),
-          exitPromise,
-        ]);
-      } catch (error) {
-        child.kill('SIGTERM');
-        throw error;
-      }
-      await rename(dumpPartPath, dumpPath);
-      await rm(credentialPath, { force: true });
-      const backupCompletedAt = businessDateTime(new Date());
-      await writeSignedBackupPackage(
-        dumpPath,
-        partPath,
-        {
-          formatVersion: 1,
-          system: 'hb-oms',
-          databaseName: this.databaseName,
-          timezone: 'Asia/Shanghai',
-          backupStartedAt,
-          backupCompletedAt,
-        },
+      const result = await createSignedFullBackup({
+        databaseName: this.databaseName,
         signingKey,
-      );
-      await rename(partPath, filePath);
-      const info = await stat(filePath);
-      if (info.size <= 0) throw new Error('备份文件为空');
-      return { filename: basename(filename), filePath, size: info.size, cleanup };
+        credentialPath,
+        outputDir: workDir,
+      });
+      await rm(credentialPath, { force: true });
+      return { filename: result.filename, filePath: result.filePath, size: result.size, cleanup };
     } catch (error: any) {
       await cleanup();
       throw new InternalServerErrorException(`完整备份失败：${String(error?.message || error).slice(0, 500)}`);
@@ -690,11 +638,17 @@ fi
       throw new ConflictException('已有一项完整备份正在生成或下载，请稍后再试');
     }
     this.backupRunning = true;
+    let releaseBackupLock: (() => Promise<void>) | undefined;
     let backup: PreparedBackup;
     try {
+      releaseBackupLock = await acquireDatabaseBackupLock('manual-download');
       backup = await this.prepareFullBackup();
-    } catch (error) {
+    } catch (error: any) {
       this.backupRunning = false;
+      await releaseBackupLock?.().catch(() => undefined);
+      if (String(error?.message || error).includes('已有数据库备份任务')) {
+        throw new ConflictException('已有数据库备份任务正在执行，请稍后再试');
+      }
       throw error;
     }
     let cleaned = false;
@@ -703,6 +657,7 @@ fi
       cleaned = true;
       this.backupRunning = false;
       await backup.cleanup().catch(() => undefined);
+      await releaseBackupLock?.().catch(() => undefined);
     };
     response.setHeader('Content-Type', 'application/octet-stream');
     response.setHeader('Content-Length', String(backup.size));

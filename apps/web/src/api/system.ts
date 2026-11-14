@@ -364,6 +364,57 @@ export interface PublicSystemConfig {
   loginBgSetAsDefault: number;
 }
 
+export type SystemAboutStatus = 'healthy' | 'warning' | 'critical';
+
+export interface SystemAboutInfo {
+  checkedAt: string;
+  status: SystemAboutStatus;
+  brand: {
+    systemName: string;
+    companyName: string;
+    logoUrl: string | null;
+    copyrightInfo: string | null;
+  };
+  release: {
+    version: string;
+    title: string | null;
+    releasedAt: string;
+    content: string[];
+  } | null;
+  service: {
+    connected: boolean;
+    environment: 'production' | 'development';
+    startedAt: string;
+    uptimeSeconds: number;
+    serverUptimeSeconds: number;
+    operatingSystem: string;
+    architecture: string;
+    nodeMajorVersion: string | null;
+  };
+  database: {
+    connected: boolean;
+    responseTimeMs: number | null;
+    version: string | null;
+  };
+  resources: {
+    cpu: {
+      cores: number;
+      load1m: number;
+      usedPercent: number;
+    };
+    memory: {
+      totalBytes: number;
+      usedBytes: number;
+      usedPercent: number;
+    };
+    disk: {
+      totalBytes: number;
+      usedBytes: number;
+      usedPercent: number;
+    } | null;
+  };
+}
+
 /** 有权限的管理员或超级管理员读取完整配置 */
 export const getSystemConfig = () =>
   request.get<any, SystemConfig>('/api/system/config');
@@ -376,6 +427,9 @@ export const getPublicSystemConfig = () =>
 /** 业务字段开关（仅需登录，无需菜单权限） */
 export const getFeatureFlags = () =>
   request.get<any, FeatureFlags>('/api/system/config/features');
+/** 「关于系统」脱敏运行概览（任意已登录账号可读，无需菜单权限）。 */
+export const getSystemAbout = () =>
+  request.get<any, SystemAboutInfo>('/api/system/about');
 
 /* 审批管理不移植：OMS 无审核流（设计文档决策 #2） */
 
@@ -408,7 +462,30 @@ export interface DatabaseOpsStatus {
   readiness: DatabaseOpsItemStatus;
   localBind: DatabaseOpsItemStatus & { remoteConnections: number };
   backup: DatabaseOpsItemStatus;
+  autoBackup: DatabaseAutoBackupStatus;
   upgrade: DatabaseUpgradeInfo;
+}
+
+export interface DatabaseAutoBackupStatus extends DatabaseOpsItemStatus {
+  supported: boolean;
+  enabled: boolean;
+  fullBackupTime: string;
+  incrementalIntervalMinutes: number;
+  retentionHours: number;
+  binaryLogEnabled: boolean;
+  fullTimerActive: boolean;
+  incrementalTimerActive: boolean;
+  nextFullRun: string;
+  nextIncrementalRun: string;
+  lastFullBackupAt: string;
+  lastFullFilename: string;
+  lastIncrementalBackupAt: string;
+  lastIncrementalFilename: string;
+  lastErrorAt: string;
+  lastError: string;
+  fullBackupCount: number;
+  incrementalBackupCount: number;
+  storageBytes: number;
 }
 
 export interface DatabaseUpgradeInfo {
@@ -505,6 +582,18 @@ export const applyDatabaseOps = (action: DatabaseOpsAction, enabled: boolean, co
     { action, enabled, ...(confirm ? { confirm } : {}) },
   );
 
+export const configureDatabaseAutoBackup = (data: {
+  enabled: boolean;
+  fullBackupTime: string;
+  incrementalIntervalMinutes: number;
+}) => request.post<any, { message: string; restartScheduled?: boolean }>(
+  '/api/system/config/database-ops/auto-backup/config',
+  data,
+);
+
+export const runDatabaseAutoBackup = (type: 'full' | 'incremental') =>
+  request.post<any, { message: string }>('/api/system/config/database-ops/auto-backup/run', { type });
+
 function backupFilename(disposition: string | null): string {
   const match = /filename\*=UTF-8''([^;]+)/i.exec(disposition || '');
   if (match?.[1]) {
@@ -517,9 +606,12 @@ function backupFilename(disposition: string | null): string {
  * 完整备份直接使用 fetch 流：安全上下文中可写入用户在系统保存框选定的位置，
  * HTTP 环境没有 File System Access API 时回退到浏览器下载。
  */
-export async function downloadDatabaseBackup(fileHandle?: any): Promise<{ filename: string; pickedPath: boolean }> {
+async function downloadDatabaseBackupFrom(
+  endpoint: string,
+  fileHandle?: any,
+): Promise<{ filename: string; pickedPath: boolean }> {
   const apiBase = String(import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');
-  const response = await fetch(`${apiBase}/api/system/config/database-ops/backup`, {
+  const response = await fetch(`${apiBase}${endpoint}`, {
     method: 'POST',
     headers: {
       Authorization: `Bearer ${tokenStore.get()}`,
@@ -558,6 +650,12 @@ export async function downloadDatabaseBackup(fileHandle?: any): Promise<{ filena
   URL.revokeObjectURL(objectUrl);
   return { filename, pickedPath: false };
 }
+
+export const downloadDatabaseBackup = (fileHandle?: any) =>
+  downloadDatabaseBackupFrom('/api/system/config/database-ops/backup', fileHandle);
+
+export const downloadLatestAutomaticFullBackup = (fileHandle?: any) =>
+  downloadDatabaseBackupFrom('/api/system/config/database-ops/auto-backup/latest-full', fileHandle);
 
 function databaseOpsApiUrl(path: string): string {
   const apiBase = String(import.meta.env.VITE_API_BASE_URL || '').replace(/\/$/, '');

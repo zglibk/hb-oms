@@ -1,4 +1,17 @@
-import { Equals, IsBoolean, IsIn, IsOptional, IsString, IsUUID, Matches, MaxLength } from 'class-validator';
+import { Type } from 'class-transformer';
+import {
+  Equals,
+  IsBoolean,
+  IsIn,
+  IsInt,
+  IsOptional,
+  IsString,
+  IsUUID,
+  Matches,
+  Max,
+  MaxLength,
+  Min,
+} from 'class-validator';
 
 export const DATABASE_OPS_ACTIONS = [
   'update-policy',
@@ -46,4 +59,25 @@ export class StartDatabaseUpgradeDto {
   @IsString()
   @Equals('升级数据库')
   confirm: string;
+}
+
+/** 自动备份只接收时间与间隔，不接受服务器目录、命令或脚本。 */
+export class UpdateDatabaseAutoBackupDto {
+  @IsBoolean()
+  enabled: boolean;
+
+  @IsString()
+  @Matches(/^(?:[01]\d|2[0-3]):[0-5]\d$/, { message: '每日全量备份时间格式应为 HH:mm' })
+  fullBackupTime: string;
+
+  @Type(() => Number)
+  @IsInt({ message: '增量日志备份间隔必须为整数分钟' })
+  @Min(15, { message: '增量日志备份间隔不能少于 15 分钟' })
+  @Max(1440, { message: '增量日志备份间隔不能超过 1440 分钟' })
+  incrementalIntervalMinutes: number;
+}
+
+export class RunDatabaseAutoBackupDto {
+  @IsIn(['full', 'incremental'])
+  type: 'full' | 'incremental';
 }

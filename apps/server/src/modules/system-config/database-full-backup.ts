@@ -1,0 +1,154 @@
+import { spawn } from 'node:child_process';
+import { createGzip } from 'node:zlib';
+import { createWriteStream } from 'node:fs';
+import {
+  chmod,
+  mkdir,
+  rename,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises';
+import { basename, join } from 'node:path';
+import { tmpdir } from 'node:os';
+import { pipeline } from 'node:stream/promises';
+import { businessDateTime } from '../../common/utils/date-range.util';
+import { writeSignedBackupPackage } from './database-backup-format';
+import { DATABASE_AUTO_BACKUP_LOCK_DIR } from './database-auto-backup.constants';
+
+export interface FullBackupOptions {
+  databaseName: string;
+  signingKey: string;
+  credentialPath: string;
+  outputDir: string;
+  mysqldumpPath?: string;
+  includeSourceData?: boolean;
+}
+
+export interface FullBackupResult {
+  filename: string;
+  filePath: string;
+  size: number;
+  backupStartedAt: string;
+  backupCompletedAt: string;
+}
+
+/**
+ * 跨 Nest 手工备份与 systemd 自动备份共用的目录锁。目录创建在同一文件系统中，
+ * mkdir 原子性保证两个进程不会同时跑 mysqldump；异常退出留下的锁超过六小时可自愈。
+ */
+export async function acquireDatabaseBackupLock(owner: string): Promise<() => Promise<void>> {
+  const lockDir = process.platform === 'linux'
+    ? DATABASE_AUTO_BACKUP_LOCK_DIR
+    : join(tmpdir(), 'hb-oms-database-backup.lock');
+  const acquire = async () => {
+    await mkdir(lockDir, { mode: 0o700 });
+    await writeFile(
+      join(lockDir, 'owner.json'),
+      JSON.stringify({ owner, pid: process.pid, startedAt: businessDateTime(new Date()) }),
+      { encoding: 'utf8', mode: 0o600 },
+    );
+  };
+
+  try {
+    await acquire();
+  } catch (error: any) {
+    if (error?.code !== 'EEXIST') throw error;
+    const info = await stat(lockDir).catch(() => null);
+    if (!info || Date.now() - info.mtimeMs <= 6 * 60 * 60 * 1000) {
+      throw new Error('已有数据库备份任务正在执行');
+    }
+    await rm(lockDir, { recursive: true, force: true });
+    await acquire();
+  }
+
+  return () => rm(lockDir, { recursive: true, force: true });
+}
+
+/** 流式生成可由现有灾备还原入口直接校验的签名全量备份包。 */
+export async function createSignedFullBackup(options: FullBackupOptions): Promise<FullBackupResult> {
+  await mkdir(options.outputDir, { recursive: true, mode: 0o700 });
+  await chmod(options.outputDir, 0o700);
+  const backupStartedAt = businessDateTime(new Date());
+  const stamp = backupStartedAt.replace(/[-: ]/g, '');
+  const filename = `${options.databaseName}_full_${stamp}.hbomsbak`;
+  const unique = `${process.pid}-${Date.now()}`;
+  const dumpPartPath = join(options.outputDir, `.database-${unique}.sql.gz.part`);
+  const dumpPath = join(options.outputDir, `.database-${unique}.sql.gz`);
+  const packagePartPath = join(options.outputDir, `.${filename}.${unique}.part`);
+  const filePath = join(options.outputDir, filename);
+
+  try {
+    const args = [
+      `--defaults-extra-file=${options.credentialPath}`,
+      '--single-transaction',
+      '--quick',
+      '--routines',
+      '--triggers',
+      '--events',
+      '--hex-blob',
+      '--no-tablespaces',
+      '--set-gtid-purged=OFF',
+      '--default-character-set=utf8mb4',
+      ...(options.includeSourceData ? ['--source-data=2'] : []),
+      '--add-drop-database',
+      '--databases',
+      options.databaseName,
+    ];
+    const child = spawn(options.mysqldumpPath || 'mysqldump', args, {
+      stdio: ['ignore', 'pipe', 'pipe'],
+      windowsHide: true,
+    });
+    let stderr = '';
+    child.stderr?.on('data', (chunk) => {
+      stderr = (stderr + chunk.toString()).slice(-16_000);
+    });
+    const exited = new Promise<void>((resolve, reject) => {
+      child.once('error', reject);
+      child.once('close', (code) => {
+        if (code === 0) resolve();
+        else reject(new Error(stderr.trim() || `mysqldump 退出码 ${code}`));
+      });
+    });
+    try {
+      await Promise.all([
+        pipeline(child.stdout!, createGzip({ level: 6 }), createWriteStream(dumpPartPath, { mode: 0o600 })),
+        exited,
+      ]);
+    } catch (error) {
+      child.kill('SIGTERM');
+      throw error;
+    }
+    await rename(dumpPartPath, dumpPath);
+    const backupCompletedAt = businessDateTime(new Date());
+    await writeSignedBackupPackage(
+      dumpPath,
+      packagePartPath,
+      {
+        formatVersion: 1,
+        system: 'hb-oms',
+        databaseName: options.databaseName,
+        timezone: 'Asia/Shanghai',
+        backupStartedAt,
+        backupCompletedAt,
+      },
+      options.signingKey,
+    );
+    await rename(packagePartPath, filePath);
+    const info = await stat(filePath);
+    if (info.size <= 0) throw new Error('备份文件为空');
+    return {
+      filename: basename(filename),
+      filePath,
+      size: info.size,
+      backupStartedAt,
+      backupCompletedAt,
+    };
+  } finally {
+    await Promise.all([
+      rm(dumpPartPath, { force: true }),
+      rm(dumpPath, { force: true }),
+      rm(packagePartPath, { force: true }),
+    ]);
+  }
+}

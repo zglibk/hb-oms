@@ -5,7 +5,7 @@
       :closable="false"
       show-icon
       title="数据库运维仅限内置超级管理员"
-      description="所有操作均为固定白名单动作并写入操作日志，不提供命令或服务器路径输入。第 1、2、3、5 项可按当前状态启用或停用；第 7 项仅用于系统迁移或数据库不可逆损坏等极端灾备场景。"
+      description="所有操作均为固定白名单动作并写入操作日志，不提供命令或服务器路径输入。第 1、2、3、5 项与第 6 项自动备份可按状态启用或停用；第 7 项仅用于系统迁移或数据库不可逆损坏等极端灾备场景。"
     />
 
     <div class="ops-toolbar">
@@ -22,7 +22,7 @@
       :closable="false"
       show-icon
       title="当前环境不能修改操作系统配置"
-      description="第 1～3、5 项需要 Linux/systemd 且服务进程具备系统管理权限；当前环境只展示状态。完整备份在安装 mysqldump 后仍可使用。"
+      description="第 1～3、5 项和自动备份到服务器需要 Linux/systemd 且服务进程具备系统管理权限；当前环境只展示状态。安装 mysqldump 后仍可手动备份到本机。"
       class="unsupported-alert"
     />
 
@@ -149,17 +149,135 @@
         限制 MySQL 仅供生产服务器内部应用访问。启用前会拒绝存在非本机连接的服务器；启用或停用均在配置校验通过后延迟重启数据库。
       </OpsCard>
 
-      <OpsCard
-        number="6"
-        title="完整数据库备份"
-        :item="status.backup"
-        action-text="完整备份到本机"
-        :busy="backingUp"
-        :disabled="!!busyAction || backingUp || maintenanceActive || !status.backup.healthy"
-        @action="backupDatabase"
-      >
-        导出当前 OMS 数据库的完整结构与数据（含触发器、事件、存储过程），生成带签名、摘要和可信备份时间点的 <code>.hbomsbak</code> 灾备包。服务器仅保留生成期间的临时文件。
-      </OpsCard>
+      <el-card shadow="never" class="ops-card backup-card">
+        <div class="ops-card__header">
+          <div class="ops-card__heading">
+            <span class="ops-card__number">6</span>
+            <span class="ops-card__title">数据库备份</span>
+          </div>
+          <el-tag
+            size="small"
+            :type="status.autoBackup.healthy ? 'success' : status.autoBackup.applied ? 'warning' : 'info'"
+            effect="light"
+          >{{ status.autoBackup.healthy ? '自动备份运行中' : status.autoBackup.applied ? '自动备份待确认' : '仅手动备份' }}</el-tag>
+        </div>
+
+        <div class="backup-layout">
+          <section class="backup-section manual-backup">
+            <div class="backup-section__title">手动备份到本机</div>
+            <p>
+              导出当前 OMS 数据库的完整结构与数据，生成带签名、摘要和可信时间点的
+              <code>.hbomsbak</code> 灾备包；服务器只保留生成期间的临时文件。
+            </p>
+            <div class="ops-card__summary">{{ status.backup.summary }}</div>
+            <ul class="ops-card__details">
+              <li v-for="detail in status.backup.details" :key="detail">{{ detail }}</li>
+            </ul>
+            <el-button
+              size="small"
+              type="primary"
+              plain
+              :loading="backingUp"
+              :disabled="!!busyAction || backingUp || autoBackupSaving || !!autoBackupRunning || maintenanceActive || !status.backup.healthy"
+              @click="backupDatabase"
+            >手动备份到本机</el-button>
+          </section>
+
+          <section class="backup-section automatic-backup">
+            <div class="backup-section__title-row">
+              <div class="backup-section__title">自动备份到服务器</div>
+              <el-tag size="small" :type="status.autoBackup.healthy ? 'success' : status.autoBackup.enabled ? 'warning' : 'info'">
+                {{ status.autoBackup.healthy ? '正常' : status.autoBackup.enabled ? '等待生效' : '未启用' }}
+              </el-tag>
+            </div>
+            <p>每日生成一次签名全量备份，并按设定间隔轮转、归档 MySQL 增量日志；固定清理约 48 小时前的文件，且至少保留最近两份成功全量备份。首次启用、停用或重新启用时可能因变更 binlog 配置重启 MySQL，日常全量、增量、清理及计划时间调整均不会重启数据库。</p>
+
+            <div class="backup-settings">
+              <label>
+                <span>每日全量时间</span>
+                <el-time-picker
+                  v-model="autoBackupTime"
+                  format="HH:mm"
+                  value-format="HH:mm"
+                  :clearable="false"
+                  :disabled="autoBackupSaving || maintenanceActive"
+                  @change="autoBackupSettingsDirty = true"
+                />
+              </label>
+              <label>
+                <span>增量日志间隔</span>
+                <el-select
+                  v-model="autoBackupInterval"
+                  :disabled="autoBackupSaving || maintenanceActive"
+                  @change="autoBackupSettingsDirty = true"
+                >
+                  <el-option v-for="option in autoBackupIntervalOptions" :key="option" :label="`每 ${option} 分钟`" :value="option" />
+                </el-select>
+              </label>
+              <div class="backup-retention"><span>服务器保留</span><strong>{{ status.autoBackup.retentionHours }} 小时</strong></div>
+            </div>
+
+            <div v-if="status.autoBackup.enabled" class="backup-status-grid">
+              <div><span>最近全量</span><strong>{{ status.autoBackup.lastFullBackupAt || '尚未执行' }}</strong></div>
+              <div><span>最近增量</span><strong>{{ status.autoBackup.lastIncrementalBackupAt || '尚未执行' }}</strong></div>
+              <div><span>下次全量</span><strong>{{ status.autoBackup.nextFullRun || '等待定时器' }}</strong></div>
+              <div><span>下次增量</span><strong>{{ status.autoBackup.nextIncrementalRun || '等待定时器' }}</strong></div>
+              <div><span>服务器文件</span><strong>全量 {{ status.autoBackup.fullBackupCount }} · 日志 {{ status.autoBackup.incrementalBackupCount }}</strong></div>
+              <div><span>占用空间</span><strong>{{ formatFileSize(status.autoBackup.storageBytes) }}</strong></div>
+            </div>
+            <div v-if="status.autoBackup.lastFullFilename" class="backup-latest-file">
+              最近全量文件：<strong>{{ status.autoBackup.lastFullFilename }}</strong>
+            </div>
+            <el-alert
+              v-if="status.autoBackup.lastError"
+              type="error"
+              :closable="false"
+              :title="`最近自动备份异常：${status.autoBackup.lastError}`"
+              :description="status.autoBackup.lastErrorAt ? `发生时间：${status.autoBackup.lastErrorAt}` : undefined"
+              class="backup-error"
+            />
+
+            <div class="backup-auto-actions">
+              <el-button
+                size="small"
+                type="primary"
+                :loading="autoBackupSaving"
+                :disabled="!status.autoBackup.supported || backingUp || !!busyAction || !!autoBackupRunning || maintenanceActive"
+                @click="saveAutoBackup"
+              >{{ status.autoBackup.enabled ? '保存自动备份设置' : '启用自动备份' }}</el-button>
+              <el-button
+                v-if="status.autoBackup.enabled"
+                size="small"
+                :loading="autoBackupRunning === 'full'"
+                :disabled="!status.autoBackup.binaryLogEnabled || autoBackupSaving || backingUp || !!autoBackupRunning || maintenanceActive"
+                @click="runAutoBackup('full')"
+              >立即全量备份</el-button>
+              <el-button
+                v-if="status.autoBackup.enabled"
+                size="small"
+                :loading="autoBackupRunning === 'incremental'"
+                :disabled="!status.autoBackup.binaryLogEnabled || autoBackupSaving || backingUp || !!autoBackupRunning || maintenanceActive"
+                @click="runAutoBackup('incremental')"
+              >立即归档增量日志</el-button>
+              <el-button
+                v-if="status.autoBackup.lastFullFilename"
+                size="small"
+                :loading="autoBackupDownloading"
+                :disabled="autoBackupSaving || backingUp || !!autoBackupRunning || maintenanceActive"
+                @click="downloadLatestAutoBackup"
+              >下载最近全量</el-button>
+              <el-button
+                v-if="status.autoBackup.enabled"
+                size="small"
+                type="danger"
+                plain
+                :disabled="autoBackupSaving || backingUp || !!autoBackupRunning || maintenanceActive"
+                @click="disableAutoBackup"
+              >停用自动备份</el-button>
+            </div>
+          </section>
+        </div>
+      </el-card>
 
       <el-card shadow="never" class="ops-card restore-card">
         <div class="ops-card__header">
@@ -235,7 +353,7 @@
       class="save-hint"
       :title="canPickFile ? '浏览器支持选择本地保存位置' : '当前访问方式不支持网页直接选择本地路径'"
       :description="canPickFile
-        ? '点击“完整备份到本机”后会先打开系统保存窗口，由你选择目录和文件名。'
+        ? '点击“手动备份到本机”后会先打开系统保存窗口，由你选择目录和文件名。'
         : '当前生产站点使用 HTTP，浏览器安全策略不开放目录选择器；系统将回退为浏览器下载/另存为，实际保存路径由浏览器下载设置决定。'"
     />
 
@@ -336,12 +454,15 @@ import { computed, defineComponent, h, onBeforeUnmount, onMounted, ref, watch } 
 import { ElButton, ElCard, ElMessage, ElMessageBox, ElTag } from 'element-plus';
 import {
   applyDatabaseOps,
+  configureDatabaseAutoBackup,
   downloadDatabaseBackup,
+  downloadLatestAutomaticFullBackup,
   getDatabaseUpgradeStatus,
   getDatabaseRestoreStatus,
   getDatabaseOpsStatus,
   inspectDatabaseRestore,
   refreshDatabaseUpgradeInfo,
+  runDatabaseAutoBackup,
   startDatabaseUpgrade,
   startDatabaseRestore,
   type DatabaseOpsAction,
@@ -357,6 +478,13 @@ const status = ref<DatabaseOpsStatus | null>(null);
 const loading = ref(false);
 const busyAction = ref<DatabaseOpsAction | ''>('');
 const backingUp = ref(false);
+const autoBackupSaving = ref(false);
+const autoBackupRunning = ref<'' | 'full' | 'incremental'>('');
+const autoBackupDownloading = ref(false);
+const autoBackupTime = ref('06:00');
+const autoBackupInterval = ref(30);
+const autoBackupSettingsDirty = ref(false);
+const autoBackupIntervalOptions = [15, 30, 60, 120, 180, 360, 720, 1440];
 const loaded = ref(false);
 const restoreInspecting = ref(false);
 const restoreStarting = ref(false);
@@ -454,7 +582,12 @@ const OpsCard = defineComponent({
 async function loadStatus() {
   loading.value = true;
   try {
-    status.value = await getDatabaseOpsStatus();
+    const next = await getDatabaseOpsStatus();
+    status.value = next;
+    if (!autoBackupSettingsDirty.value) {
+      autoBackupTime.value = next.autoBackup.fullBackupTime || '06:00';
+      autoBackupInterval.value = next.autoBackup.incrementalIntervalMinutes || 30;
+    }
     loaded.value = true;
   } catch (error: any) {
     ElMessage.error(error?.message || '数据库运维状态加载失败');
@@ -610,7 +743,7 @@ async function toggleLocalBind() {
   try {
     const result = await ElMessageBox.prompt(
       enabling
-        ? '限制 MySQL 仅供生产服务器内部应用访问，并在约 5 秒后重启数据库。请先完成第 6 项备份，然后输入“限制本机”继续。'
+        ? '限制 MySQL 仅供生产服务器内部应用访问，并在约 5 秒后重启数据库。请先完成第 6 项“手动备份到本机”，然后输入“限制本机”继续。'
         : '该操作将取消 OMS 写入的生产服务器本机访问限制，MySQL 实际监听范围将由服务器其它配置决定，并在约 5 秒后重启数据库。请输入“取消限制”继续。',
       '高风险操作确认',
       {
@@ -658,6 +791,110 @@ async function backupDatabase() {
     ElMessage.error(error?.message || '完整备份失败');
   } finally {
     backingUp.value = false;
+  }
+}
+
+async function saveAutoBackup() {
+  if (!status.value || autoBackupSaving.value) return;
+  if (!status.value.autoBackup.enabled) {
+    try {
+      await ElMessageBox.confirm(
+        '首次启用或停用后重新启用时，将配置 MySQL 二进制日志、服务器定时器与 48 小时清理策略，并可能在约 5 秒后重启数据库。配置生效后会自动执行首次全量备份；此后的定时全量、增量和清理任务不会重启数据库。',
+        '启用自动备份到服务器',
+        {
+          type: 'warning',
+          confirmButtonText: '确认启用',
+          cancelButtonText: '取消',
+        },
+      );
+    } catch { return; }
+  }
+  autoBackupSaving.value = true;
+  try {
+    const result = await configureDatabaseAutoBackup({
+      enabled: true,
+      fullBackupTime: autoBackupTime.value,
+      incrementalIntervalMinutes: autoBackupInterval.value,
+    });
+    autoBackupSettingsDirty.value = false;
+    ElMessage.success(result.message);
+    if (result.restartScheduled) window.setTimeout(() => void loadStatus(), 12_000);
+    else await loadStatus();
+  } catch (error: any) {
+    ElMessage.error(error?.message || '自动备份设置保存失败');
+  } finally {
+    autoBackupSaving.value = false;
+  }
+}
+
+async function disableAutoBackup() {
+  if (!status.value || autoBackupSaving.value) return;
+  try {
+    await ElMessageBox.confirm(
+      '停用后每日全量与增量日志定时器将停止；服务器上已经生成的备份不会立即删除。确定继续吗？',
+      '停用自动备份',
+      {
+        type: 'error',
+        confirmButtonText: '确认停用',
+        cancelButtonText: '取消',
+      },
+    );
+  } catch { return; }
+  autoBackupSaving.value = true;
+  try {
+    const result = await configureDatabaseAutoBackup({
+      enabled: false,
+      fullBackupTime: autoBackupTime.value,
+      incrementalIntervalMinutes: autoBackupInterval.value,
+    });
+    autoBackupSettingsDirty.value = false;
+    ElMessage.success(result.message);
+    if (result.restartScheduled) window.setTimeout(() => void loadStatus(), 12_000);
+    else await loadStatus();
+  } catch (error: any) {
+    ElMessage.error(error?.message || '自动备份停用失败');
+  } finally {
+    autoBackupSaving.value = false;
+  }
+}
+
+async function runAutoBackup(type: 'full' | 'incremental') {
+  if (autoBackupRunning.value) return;
+  autoBackupRunning.value = type;
+  try {
+    const result = await runDatabaseAutoBackup(type);
+    ElMessage.success(result.message);
+    window.setTimeout(() => void loadStatus(), 5_000);
+  } catch (error: any) {
+    ElMessage.error(error?.message || '自动备份任务提交失败');
+  } finally {
+    autoBackupRunning.value = '';
+  }
+}
+
+async function downloadLatestAutoBackup() {
+  if (!status.value?.autoBackup.lastFullFilename || autoBackupDownloading.value) return;
+  autoBackupDownloading.value = true;
+  let fileHandle: any;
+  try {
+    if (canPickFile.value) {
+      fileHandle = await (window as any).showSaveFilePicker({
+        suggestedName: status.value.autoBackup.lastFullFilename,
+        types: [{
+          description: 'OMS 自动全量数据库备份包',
+          accept: { 'application/octet-stream': ['.hbomsbak'] },
+        }],
+      });
+    }
+    const result = await downloadLatestAutomaticFullBackup(fileHandle);
+    ElMessage.success(result.pickedPath
+      ? `自动全量备份已保存：${fileHandle?.name || result.filename}`
+      : `自动全量备份已交给浏览器下载：${result.filename}`);
+  } catch (error: any) {
+    if (error?.name === 'AbortError') return;
+    ElMessage.error(error?.message || '自动全量备份下载失败');
+  } finally {
+    autoBackupDownloading.value = false;
   }
 }
 
@@ -800,6 +1037,39 @@ onBeforeUnmount(() => {
 .database-ops :deep(.ops-card__summary) { font-size: 12px; font-weight: 600; color: var(--el-text-color-primary); }
 .database-ops :deep(.ops-card__details) { margin: 6px 0 14px; padding-left: 18px; color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.7; }
 .database-ops :deep(.ops-card__actions) { margin-top: auto; }
+.backup-card { grid-column: 1 / -1; border-color: var(--el-color-primary-light-7); }
+.backup-layout { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); gap: 16px; margin-top: 12px; }
+.backup-section {
+  min-width: 0; padding: 14px; border: 1px solid var(--el-border-color-lighter); border-radius: 6px;
+  background: var(--el-fill-color-blank); font-size: 12px;
+}
+.backup-section p { margin: 8px 0 10px; color: var(--el-text-color-regular); line-height: 1.7; }
+.backup-section code { padding: 1px 4px; border-radius: 3px; background: var(--el-fill-color-light); }
+.backup-section__title { color: var(--el-text-color-primary); font-size: 13px; font-weight: 600; }
+.backup-section__title-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.manual-backup { display: flex; flex-direction: column; }
+.manual-backup > .el-button { align-self: flex-start; margin-top: auto; }
+.backup-settings {
+  display: grid; grid-template-columns: minmax(160px, 1fr) minmax(160px, 1fr) minmax(120px, 0.7fr);
+  gap: 10px; margin-bottom: 10px;
+}
+.backup-settings label, .backup-retention { display: flex; flex-direction: column; gap: 5px; color: var(--el-text-color-secondary); }
+.backup-settings :deep(.el-date-editor), .backup-settings :deep(.el-select) { width: 100%; }
+.backup-retention strong {
+  display: flex; align-items: center; min-height: 32px; padding: 0 11px; border: 1px solid var(--el-border-color);
+  border-radius: var(--el-border-radius-base); color: var(--el-text-color-primary); background: var(--el-fill-color-light);
+}
+.backup-status-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 16px;
+  margin: 8px 0 10px; padding: 10px 12px; border-radius: 4px; background: var(--el-fill-color-light);
+}
+.backup-status-grid div { display: flex; justify-content: space-between; gap: 12px; min-width: 0; }
+.backup-status-grid span { color: var(--el-text-color-secondary); }
+.backup-status-grid strong { color: var(--el-text-color-primary); text-align: right; overflow-wrap: anywhere; }
+.backup-error { margin: 8px 0 10px; }
+.backup-latest-file { margin: 6px 0 8px; color: var(--el-text-color-secondary); overflow-wrap: anywhere; }
+.backup-latest-file strong { color: var(--el-text-color-primary); }
+.backup-auto-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .upgrade-card { grid-column: 1 / -1; border-color: var(--el-color-warning-light-5); }
 .database-ops :deep(.upgrade-card .ops-card__desc) { min-height: auto; }
 .upgrade-versions {
@@ -837,8 +1107,9 @@ onBeforeUnmount(() => {
 .restore-confirm label { display: block; margin-bottom: 4px; font-weight: 600; }
 @media (max-width: 900px) {
   .ops-grid { grid-template-columns: 1fr; }
-  .upgrade-card { grid-column: auto; }
+  .upgrade-card, .backup-card { grid-column: auto; }
   .upgrade-versions { grid-template-columns: 1fr; }
+  .backup-layout, .backup-settings, .backup-status-grid { grid-template-columns: 1fr; }
   .ops-platform { display: block; margin: 4px 0 0; }
 }
 </style>

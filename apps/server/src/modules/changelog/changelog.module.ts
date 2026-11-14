@@ -9,5 +9,6 @@ import { ChangelogController } from './changelog.controller';
   imports: [TypeOrmModule.forFeature([Changelog, User])],
   controllers: [ChangelogController],
   providers: [ChangelogService],
+  exports: [ChangelogService],
 })
 export class ChangelogModule {}

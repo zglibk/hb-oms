@@ -31,7 +31,14 @@ import { Public } from '../../common/decorators/public.decorator';
 import { SkipTransform } from '../../common/decorators/skip-transform.decorator';
 import { SUPER_ADMIN_ROLE_CODE, SUPER_ADMIN_USERNAME } from '@hb-oms/shared';
 import { DatabaseOpsService } from './database-ops.service';
-import { ApplyDatabaseOpsDto, StartDatabaseRestoreDto, StartDatabaseUpgradeDto } from './dto/database-ops.dto';
+import {
+  ApplyDatabaseOpsDto,
+  RunDatabaseAutoBackupDto,
+  StartDatabaseRestoreDto,
+  StartDatabaseUpgradeDto,
+  UpdateDatabaseAutoBackupDto,
+} from './dto/database-ops.dto';
+import { DatabaseAutoBackupService } from './database-auto-backup.service';
 import { DatabaseRestoreService } from './database-restore.service';
 import { DatabaseUpgradeService } from './database-upgrade.service';
 import { DATABASE_UPGRADE_STATUS_HEADER } from './database-upgrade.constants';
@@ -55,6 +62,7 @@ export class SystemConfigController {
   constructor(
     private readonly service: SystemConfigService,
     private readonly databaseOps: DatabaseOpsService,
+    private readonly databaseAutoBackup: DatabaseAutoBackupService,
     private readonly databaseRestore: DatabaseRestoreService,
     private readonly databaseUpgrade: DatabaseUpgradeService,
   ) {}
@@ -179,11 +187,49 @@ export class SystemConfigController {
   @RequirePermissions('system:danger')
   async getDatabaseOpsStatus(@CurrentUser() user: CurrentUserPayload) {
     this.assertSuperAdmin(user);
-    const [status, upgrade] = await Promise.all([
+    const [status, upgrade, autoBackup] = await Promise.all([
       this.databaseOps.getStatus(),
       this.databaseUpgrade.getVersionInfo(false),
+      this.databaseAutoBackup.getStatus(),
     ]);
-    return { ...status, upgrade };
+    return { ...status, upgrade, autoBackup };
+  }
+
+  /** 保存固定的每日全量/增量日志备份计划；不接受命令与服务器路径。 */
+  @Post('database-ops/auto-backup/config')
+  @RequirePermissions('system:danger')
+  @OperationLog('数据库运维', '配置自动数据库备份')
+  configureDatabaseAutoBackup(
+    @Body() dto: UpdateDatabaseAutoBackupDto,
+    @CurrentUser() user: CurrentUserPayload,
+  ) {
+    this.assertSuperAdmin(user);
+    return this.databaseAutoBackup.configure(dto);
+  }
+
+  /** 手工触发一次服务器自动备份任务，仍使用同一固定 worker 与目录。 */
+  @Post('database-ops/auto-backup/run')
+  @RequirePermissions('system:danger')
+  @OperationLog('数据库运维', '立即执行自动数据库备份')
+  runDatabaseAutoBackup(
+    @Body() dto: RunDatabaseAutoBackupDto,
+    @CurrentUser() user: CurrentUserPayload,
+  ) {
+    this.assertSuperAdmin(user);
+    return this.databaseAutoBackup.runNow(dto.type);
+  }
+
+  /** 下载最近一次自动全量备份；文件从固定目录按服务端状态定位，不接受路径参数。 */
+  @Post('database-ops/auto-backup/latest-full')
+  @RequirePermissions('system:danger')
+  @OperationLog('数据库运维', '下载最近自动全量备份')
+  @SkipTransform()
+  async downloadLatestDatabaseAutoBackup(
+    @CurrentUser() user: CurrentUserPayload,
+    @Res() response: Response,
+  ) {
+    this.assertSuperAdmin(user);
+    await this.databaseAutoBackup.sendLatestFullBackup(response);
   }
 
   /** 刷新服务器软件源元数据并重新计算可安全升级的候选版本。 */

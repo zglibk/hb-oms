@@ -76,6 +76,12 @@ const constantRoutes: RouteRecordRaw[] = [
         meta: { title: '个人中心' },
       },
       {
+        path: 'about',
+        name: 'AboutSystem',
+        component: () => import('@/views/about/index.vue'),
+        meta: { title: '关于系统' },
+      },
+      {
         path: 'announcement/:id',
         name: 'AnnouncementDetail',
         component: () => import('@/views/announcement/detail.vue'),
