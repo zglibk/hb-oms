@@ -1,7 +1,7 @@
 <template>
   <div class="about-page page">
     <div class="about-layout">
-      <aside class="overview-column">
+      <aside ref="overviewColumnRef" class="overview-column">
         <el-card class="about-card overview-card" shadow="never">
           <template #header>
             <div class="card-heading">
@@ -80,7 +80,7 @@
                 <div class="metric-item">
                   <div class="metric-item__top">
                     <span>1 分钟系统负载</span>
-                    <strong>{{ formatPercent(info.resources.cpu.usedPercent) }}</strong>
+                    <span class="metric-item__value">{{ formatPercent(info.resources.cpu.usedPercent) }}</span>
                   </div>
                   <el-progress
                     :percentage="progressPercent(info.resources.cpu.usedPercent)"
@@ -91,8 +91,8 @@
                 </div>
                 <div class="metric-item">
                   <div class="metric-item__top">
-                    <span>整机内存</span>
-                    <strong>{{ formatPercent(info.resources.memory.usedPercent) }}</strong>
+                    <span>内存</span>
+                    <span class="metric-item__value">{{ formatPercent(info.resources.memory.usedPercent) }}</span>
                   </div>
                   <el-progress
                     :percentage="progressPercent(info.resources.memory.usedPercent)"
@@ -106,11 +106,11 @@
                 </div>
                 <div class="metric-item">
                   <div class="metric-item__top">
-                    <span>应用所在磁盘</span>
-                    <strong v-if="info.resources.disk">
+                    <span>磁盘</span>
+                    <span v-if="info.resources.disk" class="metric-item__value">
                       {{ formatPercent(info.resources.disk.usedPercent) }}
-                    </strong>
-                    <strong v-else class="text-warning">暂不可用</strong>
+                    </span>
+                    <span v-else class="metric-item__value text-warning">暂不可用</span>
                   </div>
                   <template v-if="info.resources.disk">
                     <el-progress
@@ -132,16 +132,16 @@
               <h2 id="time-title">运行时间</h2>
               <dl class="overview-facts">
                 <div>
-                  <dt>服务运行时长</dt>
-                  <dd>{{ formatDuration(info.service.uptimeSeconds) }}</dd>
+                  <dt>服务自上次重启</dt>
+                  <dd>{{ formatDuration(serviceUptimeSeconds) }}</dd>
                 </div>
                 <div>
                   <dt>服务器运行时长</dt>
-                  <dd>{{ formatDuration(info.service.serverUptimeSeconds) }}</dd>
+                  <dd>{{ formatDuration(serverUptimeSeconds) }}</dd>
                 </div>
                 <div>
                   <dt>服务器时间</dt>
-                  <dd>{{ info.checkedAt || '—' }}</dd>
+                  <dd>{{ serverCheckedAtMinute }}</dd>
                 </div>
                 <div>
                   <dt>最后刷新</dt>
@@ -237,17 +237,9 @@
             </div>
           </template>
           <div class="stack-groups">
-            <div>
-              <strong>前端</strong>
-              <span v-for="item in frontendStack" :key="item">{{ item }}</span>
-            </div>
-            <div>
-              <strong>服务端</strong>
-              <span v-for="item in backendStack" :key="item">{{ item }}</span>
-            </div>
-            <div>
-              <strong>基础设施</strong>
-              <span v-for="item in infrastructureStack" :key="item">{{ item }}</span>
+            <div v-for="group in stackGroups" :key="group.label">
+              <strong>{{ group.label }}</strong>
+              <span v-for="item in group.items" :key="item">{{ item }}</span>
             </div>
           </div>
         </el-card>
@@ -363,12 +355,104 @@ const stale = ref(false);
 const loadError = ref('');
 const apiResponseTime = ref<number | null>(null);
 const lastRefreshedAt = ref('');
+const overviewColumnRef = ref<HTMLElement | null>(null);
+const uptimeNowMs = ref(Date.now());
+const uptimeSnapshotAtMs = ref(0);
 let lastSuccessAt = 0;
 let refreshTimer: ReturnType<typeof setInterval> | null = null;
+let uptimeTimer: ReturnType<typeof setInterval> | null = null;
+let overviewResizeObserver: ResizeObserver | null = null;
+let overviewResizeFrame = 0;
+let overviewMainElement: HTMLElement | null = null;
 
-const frontendStack = ['Vue 3', 'TypeScript', 'Element Plus', 'Vite'];
-const backendStack = ['NestJS 10', 'TypeORM', 'MySQL'];
-const infrastructureStack = ['Nginx', 'PM2', 'systemd'];
+/** 与仓库 package.json 及生产部署链路保持一致的技术、组件和运行设施清单。 */
+const stackGroups = [
+  {
+    label: '前端核心',
+    items: [
+      'Vue 3',
+      'TypeScript',
+      'Vue Router',
+      'Pinia',
+      'Element Plus',
+      'Element Plus Icons',
+      'Tabler Icons',
+      'Axios',
+    ],
+  },
+  {
+    label: '界面与业务组件',
+    items: [
+      'ECharts',
+      'DataV Vue3',
+      'WangEditor 5',
+      'DHTMLX Gantt 10',
+      'Vue Advanced Cropper',
+      'Highlight.js',
+      'flag-icons',
+      'i18n-iso-countries',
+      'lunar-typescript',
+      'pinyin-pro',
+      'Barlow Semi Condensed',
+      'Orbitron',
+    ],
+  },
+  {
+    label: '服务端与数据',
+    items: [
+      'NestJS 10',
+      'NestJS Config',
+      'NestJS Schedule',
+      'NestJS JWT',
+      'NestJS Mapped Types',
+      'NestJS Serve Static',
+      'Express',
+      'TypeORM',
+      'MySQL',
+      'mysql2',
+      'Passport / Passport JWT',
+      'bcryptjs',
+      'class-validator',
+      'class-transformer',
+      'RxJS',
+      'Day.js',
+      'dotenv',
+      'Multer',
+      'ExcelJS',
+      'PDF-Lib',
+      'Puppeteer Core',
+      'reflect-metadata',
+      'UUID',
+    ],
+  },
+  {
+    label: '工程化与共享',
+    items: [
+      'Vite',
+      'Sass',
+      'pnpm Workspace',
+      'Turborepo',
+      'Vue TSC',
+      'ESLint',
+      'Nest CLI / Schematics',
+      'ts-node',
+      'tsconfig-paths',
+      '前后端共享 TypeScript 包',
+    ],
+  },
+  {
+    label: '部署与运行',
+    items: [
+      'Linux',
+      'Node.js',
+      'Nginx',
+      'PM2',
+      'systemd',
+      'systemd timer',
+      'Headless Chrome',
+    ],
+  },
+];
 const currentYear = Number(businessToday().slice(0, 4));
 
 const brand = computed(() => info.value?.brand ?? {
@@ -402,6 +486,21 @@ const statusDescription = computed(() => ({
   warning: '部分资源偏高或磁盘指标暂不可用，请持续关注',
   critical: '数据库不可用或资源已达到异常阈值，请尽快处理',
 }[info.value?.status ?? 'critical']));
+const uptimeElapsedSeconds = computed(() => (
+  uptimeSnapshotAtMs.value > 0
+    ? Math.max(0, Math.floor((uptimeNowMs.value - uptimeSnapshotAtMs.value) / 1000))
+    : 0
+));
+const serviceUptimeSeconds = computed(() => (
+  (info.value?.service.uptimeSeconds ?? 0) + uptimeElapsedSeconds.value
+));
+const serverUptimeSeconds = computed(() => (
+  (info.value?.service.serverUptimeSeconds ?? 0) + uptimeElapsedSeconds.value
+));
+const serverCheckedAtMinute = computed(() => {
+  const value = info.value?.checkedAt?.trim();
+  return value ? value.slice(0, 16) : '—';
+});
 
 function errorMessage(error: unknown): string {
   const value = error as any;
@@ -416,10 +515,13 @@ async function refresh(manual = false) {
   const startedAt = performance.now();
   try {
     const result = await getSystemAbout();
+    const receivedAt = Date.now();
     apiResponseTime.value = Math.max(0, Math.round(performance.now() - startedAt));
     info.value = result;
-    lastRefreshedAt.value = formatDateTime(new Date());
-    lastSuccessAt = Date.now();
+    uptimeSnapshotAtMs.value = receivedAt;
+    uptimeNowMs.value = receivedAt;
+    lastRefreshedAt.value = formatDateTime(new Date(receivedAt));
+    lastSuccessAt = receivedAt;
     stale.value = false;
     loadError.value = '';
   } catch (error) {
@@ -463,11 +565,48 @@ function formatDuration(totalSeconds: number): string {
   const days = Math.floor(seconds / 86400);
   const hours = Math.floor((seconds % 86400) / 3600);
   const minutes = Math.floor((seconds % 3600) / 60);
+  const remainingSeconds = seconds % 60;
   const parts: string[] = [];
   if (days) parts.push(`${days} 天`);
   if (hours || days) parts.push(`${hours} 小时`);
   parts.push(`${minutes} 分钟`);
+  parts.push(`${remainingSeconds} 秒`);
   return parts.join(' ');
+}
+
+function updateOverviewAvailableHeight() {
+  const column = overviewColumnRef.value;
+  if (!column || !overviewMainElement) return;
+  const style = window.getComputedStyle(overviewMainElement);
+  const paddingTop = Number.parseFloat(style.paddingTop) || 0;
+  const paddingBottom = Number.parseFloat(style.paddingBottom) || 0;
+  const availableHeight = Math.max(
+    160,
+    Math.floor(overviewMainElement.clientHeight - paddingTop - paddingBottom),
+  );
+  column.style.setProperty('--overview-available-height', `${availableHeight}px`);
+}
+
+function queueOverviewHeightUpdate() {
+  if (overviewResizeFrame) cancelAnimationFrame(overviewResizeFrame);
+  overviewResizeFrame = requestAnimationFrame(() => {
+    overviewResizeFrame = 0;
+    updateOverviewAvailableHeight();
+  });
+}
+
+function startUptimeTimer() {
+  if (uptimeTimer) return;
+  uptimeNowMs.value = Date.now();
+  uptimeTimer = setInterval(() => {
+    uptimeNowMs.value = Date.now();
+  }, 1000);
+}
+
+function stopUptimeTimer() {
+  if (!uptimeTimer) return;
+  clearInterval(uptimeTimer);
+  uptimeTimer = null;
 }
 
 function openManual() {
@@ -479,11 +618,24 @@ function goChangelog() {
 }
 
 function onVisibilityChange() {
-  if (!document.hidden && Date.now() - lastSuccessAt >= 60_000) refresh();
+  if (document.hidden) {
+    stopUptimeTimer();
+    return;
+  }
+  startUptimeTimer();
+  if (Date.now() - lastSuccessAt >= 60_000) refresh();
 }
 
 onMounted(() => {
   refresh();
+  startUptimeTimer();
+  overviewMainElement = overviewColumnRef.value?.closest('.main') as HTMLElement | null;
+  if (overviewMainElement) {
+    overviewResizeObserver = new ResizeObserver(queueOverviewHeightUpdate);
+    overviewResizeObserver.observe(overviewMainElement);
+  }
+  window.visualViewport?.addEventListener('resize', queueOverviewHeightUpdate);
+  queueOverviewHeightUpdate();
   refreshTimer = setInterval(() => {
     if (!document.hidden) refresh();
   }, 60_000);
@@ -492,6 +644,10 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   if (refreshTimer) clearInterval(refreshTimer);
+  stopUptimeTimer();
+  overviewResizeObserver?.disconnect();
+  if (overviewResizeFrame) cancelAnimationFrame(overviewResizeFrame);
+  window.visualViewport?.removeEventListener('resize', queueOverviewHeightUpdate);
   document.removeEventListener('visibilitychange', onVisibilityChange);
 });
 </script>
@@ -509,8 +665,37 @@ onBeforeUnmount(() => {
 }
 
 .overview-column {
+  /*
+   * 左栏内容高于主内容视口时，单纯 sticky 会在卡片底部进入视口后改为随页面上移。
+   * 组件挂载后通过 ResizeObserver 读取 .main 的实际高度与内边距，动态写入可用高度；
+   * CSS 公式只作为首帧测量完成前的兜底。卡片正文独立滚动，标题与刷新按钮保持固定。
+   */
+  --overview-available-height: calc(
+    100vh - 3.5rem - 2rem - var(--hb-page-padding) - var(--hb-page-padding)
+  );
+  --overview-available-height: calc(
+    100dvh - 3.5rem - 2rem - var(--hb-page-padding) - var(--hb-page-padding)
+  );
   position: sticky;
-  top: 0;
+  top: var(--hb-page-padding);
+  max-height: var(--overview-available-height);
+}
+
+.overview-card {
+  display: flex;
+  flex-direction: column;
+  max-height: var(--overview-available-height);
+
+  :deep(.el-card__header) {
+    flex: 0 0 auto;
+  }
+
+  :deep(.el-card__body) {
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    scrollbar-gutter: stable;
+  }
 }
 
 .content-column {
@@ -690,11 +875,12 @@ onBeforeUnmount(() => {
     gap: 8px;
     margin-bottom: 8px;
     color: var(--el-text-color-regular);
+  }
 
-    strong {
-      color: var(--el-text-color-primary);
-      font-variant-numeric: tabular-nums;
-    }
+  &__value {
+    color: var(--el-text-color-primary);
+    font-variant-numeric: tabular-nums;
+    font-weight: 400;
   }
 
   small {
@@ -886,7 +1072,8 @@ onBeforeUnmount(() => {
   }
 
   strong {
-    width: 76px;
+    width: 112px;
+    flex: 0 0 112px;
     color: var(--el-text-color-regular);
   }
 
@@ -1032,6 +1219,17 @@ onBeforeUnmount(() => {
 
   .overview-column {
     position: static;
+    max-height: none;
+  }
+
+  .overview-card {
+    max-height: none;
+
+    :deep(.el-card__body) {
+      overflow-y: visible;
+      overscroll-behavior: auto;
+      scrollbar-gutter: auto;
+    }
   }
 
   .overview-metrics {
@@ -1052,6 +1250,17 @@ onBeforeUnmount(() => {
 
   .overview-metrics .metric-item:last-child {
     grid-column: auto;
+  }
+
+  .stack-groups {
+    > div {
+      align-items: flex-start;
+    }
+
+    strong {
+      width: 100%;
+      flex-basis: 100%;
+    }
   }
 
   .identity {
