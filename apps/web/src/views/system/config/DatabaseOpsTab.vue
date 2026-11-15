@@ -1,5 +1,6 @@
 <template>
   <div class="database-ops" v-loading="loading">
+    <div class="ops-overview">
     <el-alert
       type="warning"
       :closable="false"
@@ -25,9 +26,34 @@
       description="第 1～3、5 项和自动备份到服务器需要 Linux/systemd 且服务进程具备系统管理权限；当前环境只展示状态。安装 mysqldump 后仍可手动备份到本机。"
       class="unsupported-alert"
     />
+    </div>
 
-    <div v-if="status" class="ops-grid">
-      <el-card shadow="never" class="ops-card upgrade-card">
+    <div v-if="status" class="ops-workspace">
+      <nav class="ops-menu" aria-label="数据库运维项目">
+        <div class="ops-menu__header">
+          <strong>运维项目</strong>
+          <span>选择一项查看状态与操作</span>
+        </div>
+        <button
+          v-for="item in opsMenuItems"
+          :key="item.key"
+          type="button"
+          class="ops-menu__item"
+          :class="{ 'is-active': activeSection === item.key }"
+          :aria-pressed="activeSection === item.key"
+          @click="activeSection = item.key"
+        >
+          <span class="ops-menu__number">{{ item.number }}</span>
+          <span class="ops-menu__copy">
+            <strong>{{ item.title }}</strong>
+            <span>{{ item.status }}</span>
+          </span>
+          <span class="ops-menu__dot" :class="`is-${item.tone}`" aria-hidden="true" />
+        </button>
+      </nav>
+
+      <section class="ops-content" role="region" :aria-label="opsMenuItems.find((item) => item.key === activeSection)?.title">
+      <el-card v-show="activeSection === 'upgrade'" shadow="never" class="ops-card upgrade-card">
         <div class="ops-card__header">
           <div class="ops-card__heading">
             <span class="ops-card__number">1</span>
@@ -99,6 +125,7 @@
       </el-card>
 
       <OpsCard
+        v-show="activeSection === 'restartGuard'"
         number="2"
         title="启停与重启保护"
         :item="status.restartGuard"
@@ -112,6 +139,7 @@
       </OpsCard>
 
       <OpsCard
+        v-show="activeSection === 'watchdog'"
         number="3"
         title="自动巡检与恢复"
         :item="status.watchdog"
@@ -125,6 +153,7 @@
       </OpsCard>
 
       <OpsCard
+        v-show="activeSection === 'readiness'"
         number="4"
         title="就绪探测与友好降级"
         :item="status.readiness"
@@ -137,6 +166,7 @@
       </OpsCard>
 
       <OpsCard
+        v-show="activeSection === 'localBind'"
         number="5"
         title="限制数据库为生产服务器内部访问"
         :item="status.localBind"
@@ -149,7 +179,7 @@
         限制 MySQL 仅供生产服务器内部应用访问。启用前会拒绝存在非本机连接的服务器；启用或停用均在配置校验通过后延迟重启数据库。
       </OpsCard>
 
-      <el-card shadow="never" class="ops-card backup-card">
+      <el-card v-show="activeSection === 'backup'" shadow="never" class="ops-card backup-card">
         <div class="ops-card__header">
           <div class="ops-card__heading">
             <span class="ops-card__number">6</span>
@@ -279,7 +309,7 @@
         </div>
       </el-card>
 
-      <el-card shadow="never" class="ops-card restore-card">
+      <el-card v-show="activeSection === 'restore'" shadow="never" class="ops-card restore-card">
         <div class="ops-card__header">
           <div class="ops-card__heading">
             <span class="ops-card__number">7</span>
@@ -408,18 +438,20 @@
           </div>
         </template>
       </el-card>
-    </div>
 
-    <el-alert
-      :type="canPickFile ? 'success' : 'info'"
-      :closable="false"
-      show-icon
-      class="save-hint"
-      :title="canPickFile ? '浏览器支持选择本地保存位置' : '当前访问方式不支持网页直接选择本地路径'"
-      :description="canPickFile
-        ? '点击“手动备份到本机”后会先打开系统保存窗口，由你选择目录和文件名。'
-        : '当前生产站点使用 HTTP，浏览器安全策略不开放目录选择器；系统将回退为浏览器下载/另存为，实际保存路径由浏览器下载设置决定。'"
-    />
+        <el-alert
+          v-show="activeSection === 'backup'"
+          :type="canPickFile ? 'success' : 'info'"
+          :closable="false"
+          show-icon
+          class="save-hint"
+          :title="canPickFile ? '浏览器支持选择本地保存位置' : '当前访问方式不支持网页直接选择本地路径'"
+          :description="canPickFile
+            ? '点击“手动备份到本机”后会先打开系统保存窗口，由你选择目录和文件名。'
+            : '当前生产站点使用 HTTP，浏览器安全策略不开放目录选择器；系统将回退为浏览器下载/另存为，实际保存路径由浏览器下载设置决定。'"
+        />
+      </section>
+    </div>
 
     <el-dialog
       v-model="upgradeConfirmVisible"
@@ -544,7 +576,11 @@ import {
 import { formatDateTime } from '@/utils/date';
 
 const props = defineProps<{ active: boolean }>();
+type OpsSection = 'upgrade' | 'restartGuard' | 'watchdog' | 'readiness' | 'localBind' | 'backup' | 'restore';
+type OpsMenuTone = 'success' | 'warning' | 'danger' | 'info';
+
 const status = ref<DatabaseOpsStatus | null>(null);
+const activeSection = ref<OpsSection>('backup');
 const loading = ref(false);
 const busyAction = ref<DatabaseOpsAction | ''>('');
 const backingUp = ref(false);
@@ -637,6 +673,58 @@ const restoreStatusLabel = computed(() => {
     queued: '等待执行', running: '还原中', succeeded: '已完成', failed: '已回滚', critical: '需人工处理',
   };
   return restoreJob.value ? statusName[restoreJob.value.status] || '状态未知' : restoreInspection.value ? '已校验' : '未选择';
+});
+const opsMenuItems = computed<Array<{
+  key: OpsSection;
+  number: string;
+  title: string;
+  status: string;
+  tone: OpsMenuTone;
+}>>(() => {
+  const current = status.value;
+  const itemState = (item?: DatabaseOpsItemStatus) => item?.healthy ? '正常' : item?.applied ? '待确认' : '未应用';
+  const itemTone = (item?: DatabaseOpsItemStatus): OpsMenuTone => item?.healthy ? 'success' : item?.applied ? 'warning' : 'info';
+  const upgradeTone = ['success', 'warning', 'danger'].includes(upgradeStatusType.value)
+    ? upgradeStatusType.value as OpsMenuTone
+    : 'info';
+  const backupStatus = current?.autoBackup.lastError
+    ? '存在异常'
+    : current?.autoBackup.healthy
+      ? '运行中'
+      : current?.autoBackup.enabled
+        ? '待确认'
+        : '仅手动';
+  const backupTone: OpsMenuTone = current?.autoBackup.lastError
+    ? 'danger'
+    : current?.autoBackup.healthy
+      ? 'success'
+      : current?.autoBackup.enabled
+        ? 'warning'
+        : 'info';
+  const restoreTone: OpsMenuTone = restoreJob.value?.status === 'critical'
+    ? 'danger'
+    : restoreJob.value?.status === 'succeeded' || restoreInspection.value
+      ? 'success'
+      : restoreJob.value
+        ? 'warning'
+        : 'info';
+
+  return [
+    { key: 'upgrade', number: '1', title: '受控数据库更新', status: upgradeStatusLabel.value, tone: upgradeTone },
+    { key: 'restartGuard', number: '2', title: '启停与重启保护', status: itemState(current?.restartGuard), tone: itemTone(current?.restartGuard) },
+    { key: 'watchdog', number: '3', title: '自动巡检与恢复', status: itemState(current?.watchdog), tone: itemTone(current?.watchdog) },
+    { key: 'readiness', number: '4', title: '就绪探测与降级', status: current?.readiness.healthy ? '就绪' : '异常', tone: current?.readiness.healthy ? 'success' : 'danger' },
+    { key: 'localBind', number: '5', title: '生产服务器内部访问', status: itemState(current?.localBind), tone: itemTone(current?.localBind) },
+    { key: 'backup', number: '6', title: '数据库备份', status: backupStatus, tone: backupTone },
+    { key: 'restore', number: '7', title: '数据库灾备还原', status: restoreStatusLabel.value, tone: restoreTone },
+  ];
+});
+
+watch(upgradeActive, (active) => {
+  if (active) activeSection.value = 'upgrade';
+});
+watch(restoreActive, (active) => {
+  if (active) activeSection.value = 'restore';
 });
 
 const OpsCard = defineComponent({
@@ -1217,18 +1305,57 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped lang="scss">
-.database-ops { max-width: 1120px; padding: 16px 0; }
+.database-ops { max-width: 1280px; padding: 16px 0; }
 .database-ops :deep(.el-alert) { padding: 10px 14px; }
 .database-ops :deep(.el-alert__icon) { width: 16px; font-size: 16px; }
 .database-ops :deep(.el-alert__title) { font-size: 13px; line-height: 1.5; font-weight: 600; }
 .database-ops :deep(.el-alert__description) { margin-top: 2px; font-size: 12px; line-height: 1.6; }
+.ops-overview { display: flex; flex-direction: column; gap: 12px; }
 .ops-toolbar {
   display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  margin: 16px 0 12px; color: var(--el-text-color-regular); font-size: 13px;
+  padding: 0 2px; color: var(--el-text-color-regular); font-size: 13px;
 }
 .ops-platform { margin-left: 24px; color: var(--el-text-color-secondary); }
-.unsupported-alert { margin-bottom: 12px; }
-.ops-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.unsupported-alert { margin: 0; }
+.ops-workspace {
+  display: grid; grid-template-columns: 224px minmax(0, 1fr); align-items: start; gap: 16px;
+  margin-top: 14px;
+}
+.ops-menu {
+  position: sticky; top: 0; min-width: 0; padding: 10px;
+  border: 1px solid var(--el-border-color-lighter); border-radius: 6px;
+  background: var(--el-fill-color-blank);
+}
+.ops-menu__header { padding: 4px 8px 10px; border-bottom: 1px solid var(--el-border-color-lighter); }
+.ops-menu__header strong { display: block; color: var(--el-text-color-primary); font-size: 14px; }
+.ops-menu__header span { display: block; margin-top: 3px; color: var(--el-text-color-secondary); font-size: 11px; }
+.ops-menu__item {
+  width: 100%; min-height: 52px; margin-top: 4px; padding: 8px;
+  display: grid; grid-template-columns: 28px minmax(0, 1fr) 8px; align-items: center; gap: 8px;
+  border: 0; border-radius: 5px; color: var(--el-text-color-regular); background: transparent;
+  font: inherit; text-align: left; cursor: pointer; transition: color .16s ease, background-color .16s ease;
+}
+.ops-menu__item:hover { background: var(--el-fill-color-light); }
+.ops-menu__item:focus-visible { outline: 2px solid var(--el-color-primary-light-5); outline-offset: 1px; }
+.ops-menu__item.is-active { color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
+.ops-menu__number {
+  width: 28px; height: 28px; display: inline-flex; align-items: center; justify-content: center;
+  border-radius: 50%; color: var(--el-text-color-secondary); background: var(--el-fill-color-light);
+  font-size: 12px; font-weight: 600;
+}
+.ops-menu__item.is-active .ops-menu__number { color: #fff; background: var(--el-color-primary); }
+.ops-menu__copy { min-width: 0; }
+.ops-menu__copy strong,
+.ops-menu__copy span { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ops-menu__copy strong { color: inherit; font-size: 12px; font-weight: 600; }
+.ops-menu__copy span { margin-top: 3px; color: var(--el-text-color-secondary); font-size: 11px; }
+.ops-menu__dot { width: 7px; height: 7px; border-radius: 50%; background: var(--el-text-color-placeholder); }
+.ops-menu__dot.is-success { background: var(--el-color-success); }
+.ops-menu__dot.is-warning { background: var(--el-color-warning); }
+.ops-menu__dot.is-danger { background: var(--el-color-danger); }
+.ops-menu__dot.is-info { background: var(--el-color-info); }
+.ops-content { min-width: 0; }
+.ops-content > .ops-card { width: 100%; }
 :deep(.ops-card .el-card__body) { padding: 16px; height: 100%; box-sizing: border-box; display: flex; flex-direction: column; }
 .database-ops :deep(.ops-card__header) { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .database-ops :deep(.ops-card__heading) { display: flex; align-items: center; min-width: 0; }
@@ -1243,7 +1370,7 @@ onBeforeUnmount(() => {
 .database-ops :deep(.ops-card__summary) { font-size: 12px; font-weight: 600; color: var(--el-text-color-primary); }
 .database-ops :deep(.ops-card__details) { margin: 6px 0 14px; padding-left: 18px; color: var(--el-text-color-secondary); font-size: 12px; line-height: 1.7; }
 .database-ops :deep(.ops-card__actions) { margin-top: auto; }
-.backup-card { grid-column: 1 / -1; border-color: var(--el-color-primary-light-7); }
+.backup-card { border-color: var(--el-color-primary-light-7); }
 .backup-layout { display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); gap: 16px; margin-top: 12px; }
 .backup-section {
   min-width: 0; padding: 14px; border: 1px solid var(--el-border-color-lighter); border-radius: 6px;
@@ -1278,7 +1405,7 @@ onBeforeUnmount(() => {
 .backup-latest-file { margin: 6px 0 8px; color: var(--el-text-color-secondary); overflow-wrap: anywhere; }
 .backup-latest-file strong { color: var(--el-text-color-primary); }
 .backup-auto-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
-.upgrade-card { grid-column: 1 / -1; border-color: var(--el-color-warning-light-5); }
+.upgrade-card { border-color: var(--el-color-warning-light-5); }
 .database-ops :deep(.upgrade-card .ops-card__desc) { min-height: auto; }
 .upgrade-versions {
   display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 20px;
@@ -1295,7 +1422,7 @@ onBeforeUnmount(() => {
 .upgrade-confirm__versions { margin-top: 8px; color: var(--el-color-warning-dark-2); font-size: 14px; }
 .upgrade-confirm__versions span { margin: 0 8px; }
 .save-hint { margin-top: 14px; }
-.restore-card { grid-column: 1 / -1; border-color: var(--el-color-danger-light-5); }
+.restore-card { border-color: var(--el-color-danger-light-5); }
 .database-ops :deep(.restore-card .ops-card__desc) { min-height: auto; }
 .restore-tabs { margin-top: 2px; }
 .server-recovery-controls { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
@@ -1328,8 +1455,13 @@ onBeforeUnmount(() => {
 .restore-confirm p { margin: 10px 0; color: var(--el-text-color-regular); }
 .restore-confirm label { display: block; margin-bottom: 4px; font-weight: 600; }
 @media (max-width: 900px) {
-  .ops-grid { grid-template-columns: 1fr; }
-  .upgrade-card, .backup-card, .restore-card { grid-column: auto; }
+  .ops-workspace { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+  .ops-menu {
+    position: static; display: flex; gap: 6px; overflow-x: auto; padding: 8px;
+    scrollbar-width: thin;
+  }
+  .ops-menu__header { display: none; }
+  .ops-menu__item { flex: 0 0 184px; width: auto; margin-top: 0; }
   .upgrade-versions { grid-template-columns: 1fr; }
   .backup-layout, .backup-settings, .backup-status-grid { grid-template-columns: 1fr; }
   .recovery-point-summary { grid-template-columns: 1fr; }
