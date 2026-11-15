@@ -7,3 +7,8 @@ dist/
 uploads/
 .DS_Store
 Thumbs.db
+
+# 本地 AI / 设计工具生成物（可能包含生产备份与部署包，严禁入库）
+.codex/
+.trae-html-share-packages/
+2026-11-15/

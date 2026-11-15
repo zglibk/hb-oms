@@ -11,6 +11,7 @@ import {
 } from 'node:fs/promises';
 import { basename, join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { businessDateTime } from '../../common/utils/date-range.util';
 import { inspectGzipSqlDump, writeSignedBackupPackage } from './database-backup-format';
@@ -35,6 +36,27 @@ export interface FullBackupResult {
   binlogFile?: string;
   binlogPosition?: number;
   recoveryChainId?: string;
+}
+
+/**
+ * mysqldump 的原生 `-- Dump completed on ...` 属于注释输出，可能被客户端选项关闭。
+ * 只有子进程成功退出且 stdout 已完整读完后才追加 OMS 完成标记，作为流式转储的确定性尾哨兵。
+ */
+function appendManagedCompletionMarker(exited: Promise<void>): Transform {
+  return new Transform({
+    transform(chunk: Buffer, _encoding, callback) {
+      callback(null, chunk);
+    },
+    flush(callback) {
+      void exited.then(
+        () => callback(null, Buffer.from(
+          `\n-- HB OMS mysqldump completed on ${businessDateTime(new Date())}\n`,
+          'utf8',
+        )),
+        (error) => callback(error as Error),
+      );
+    },
+  });
 }
 
 /**
@@ -94,6 +116,9 @@ export async function createSignedFullBackup(options: FullBackupOptions): Promis
       '--no-tablespaces',
       '--set-gtid-purged=OFF',
       '--default-character-set=utf8mb4',
+      // 显式覆盖服务器 mysqldump 选项文件中的 skip-comments / skip-dump-date。
+      '--comments',
+      '--dump-date',
       ...(options.includeSourceData ? ['--source-data=2'] : []),
       '--add-drop-database',
       '--databases',
@@ -116,7 +141,12 @@ export async function createSignedFullBackup(options: FullBackupOptions): Promis
     });
     try {
       await Promise.all([
-        pipeline(child.stdout!, createGzip({ level: 6 }), createWriteStream(dumpPartPath, { mode: 0o600 })),
+        pipeline(
+          child.stdout!,
+          appendManagedCompletionMarker(exited),
+          createGzip({ level: 6 }),
+          createWriteStream(dumpPartPath, { mode: 0o600 }),
+        ),
         exited,
       ]);
     } catch (error) {

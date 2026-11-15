@@ -360,8 +360,15 @@ export async function inspectGzipSqlDump(
   if (!databaseSeen) {
     throw new BadRequestException(`备份 SQL 未明确包含目标数据库 ${expectedDatabaseName}`);
   }
-  const footerMatches = [...tail.matchAll(/-- Dump completed on (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})/g)];
-  const completedAt = footerMatches.at(-1)?.[1];
+  // 新包优先使用 OMS 在 mysqldump 成功退出、stdout 完整读完后追加的确定性尾哨兵；
+  // 旧包继续兼容 mysqldump 原生完成注释。两者都位于完整 SQL 的末尾并带可信墙上时间。
+  const managedFooterMatches = [
+    ...tail.matchAll(/^-- HB OMS mysqldump completed on (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s*$/gm),
+  ];
+  const nativeFooterMatches = [
+    ...tail.matchAll(/^-- Dump completed on (\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2})\s*$/gm),
+  ];
+  const completedAt = managedFooterMatches.at(-1)?.[1] || nativeFooterMatches.at(-1)?.[1];
   if (!completedAt) {
     throw new BadRequestException('备份 SQL 缺少 mysqldump 完成时间，无法确认备份时间点与完整性');
   }

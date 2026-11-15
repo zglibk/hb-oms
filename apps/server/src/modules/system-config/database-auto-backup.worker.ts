@@ -28,6 +28,8 @@ import {
 } from './database-auto-backup.constants';
 import { DATABASE_RESTORE_MAINTENANCE_PATH } from './database-restore.constants';
 import { acquireDatabaseBackupLock, createSignedFullBackup } from './database-full-backup';
+import { readAndVerifySignedBackupManifest } from './database-backup-format';
+import { parseBinlogName } from './database-recovery-chain';
 
 const execFileAsync = promisify(execFile);
 
@@ -76,6 +78,58 @@ function safeErrorText(error: unknown): string {
     .slice(0, 500);
 }
 
+/**
+ * 为 dataPath 上的日志内容生成签名元数据，原子写到 metadataPath。
+ * 签名口径必须与 database-recovery-chain.ts 的 expectedBinlogSignature 保持一致。
+ */
+async function writeBinlogMetadata(
+  config: DatabaseAutoBackupConfigFile,
+  state: DatabaseAutoBackupStateFile,
+  baselineFile: string,
+  logName: string,
+  dataPath: string,
+  metadataPath: string,
+  /** 该日志覆盖到的时间；恢复按它选取日志，补写元数据时必须用日志关闭时间而不是当前时间。 */
+  coveredAt: Date,
+): Promise<void> {
+  const { size } = await stat(dataPath);
+  const copiedAt = businessDateTime(coveredAt);
+  const sha256 = await sha256File(dataPath);
+  const v2 = Boolean(state.recoveryChainId);
+  const metadata = v2 ? {
+    formatVersion: 2,
+    databaseName: config.databaseName,
+    recoveryChainId: state.recoveryChainId,
+    baselineFile,
+    binlogName: logName,
+    copiedAt,
+    size,
+    sha256,
+  } : {
+    formatVersion: 1,
+    databaseName: config.databaseName,
+    binlogName: logName,
+    copiedAt,
+    size,
+    sha256,
+  };
+  const canonical = v2
+    ? [config.databaseName, state.recoveryChainId, baselineFile, logName, copiedAt, size, sha256]
+    : [config.databaseName, logName, copiedAt, size, sha256];
+  const signature = createHmac('sha256', config.signingKey)
+    .update(v2 ? 'hb-oms-binlog-backup-v2\0' : 'hb-oms-binlog-backup-v1\0')
+    .update(JSON.stringify(canonical))
+    .digest('hex');
+  // .part 后缀：增量扫描会跳过它，残留时由 cleanupAndMeasure 的过期 .part 清理回收。
+  const temp = `${metadataPath}.${process.pid}.part`;
+  await writeFile(temp, JSON.stringify({
+    ...metadata,
+    signatureAlgorithm: 'HMAC-SHA256',
+    signature,
+  }), { encoding: 'utf8', mode: 0o600 });
+  await rename(temp, metadataPath);
+}
+
 async function archiveClosedBinaryLogs(
   config: DatabaseAutoBackupConfigFile,
   state: DatabaseAutoBackupStateFile,
@@ -113,58 +167,31 @@ async function archiveClosedBinaryLogs(
     });
     if (existing) {
       if (existing.size !== sourceInfo.size) throw new Error(`已归档日志 ${logName} 大小与源文件不一致`);
+      // 修复旧版写入顺序留下的「有日志、无元数据」：否则恢复链会一直断在这里，直到下一次全量。
+      const hasMetadata = await stat(`${destinationPath}.json`).then(() => true).catch((error: any) => {
+        if (error?.code === 'ENOENT') return false;
+        throw error;
+      });
+      if (!hasMetadata) {
+        await writeBinlogMetadata(
+          config, state, baselineFile, logName, destinationPath, `${destinationPath}.json`, sourceInfo.mtime,
+        );
+      }
       lastArchived = logName;
       continue;
     }
 
+    // 顺序是关键：先在 .part 上算摘要并写好元数据，最后才 rename 成正式文件名。
+    // 中途被杀时只会留下 .part 与孤立 .json（下一轮重新复制并覆盖），不会出现缺元数据的正式日志。
     const tempPath = `${destinationPath}.${process.pid}.part`;
     await copyFile(sourcePath, tempPath);
     await chmod(tempPath, 0o600);
+    const tempInfo = await stat(tempPath);
+    if (tempInfo.size !== sourceInfo.size) throw new Error(`复制日志 ${logName} 时大小发生变化`);
+    await writeBinlogMetadata(
+      config, state, baselineFile, logName, tempPath, `${destinationPath}.json`, new Date(),
+    );
     await rename(tempPath, destinationPath);
-    const copiedAt = businessDateTime(new Date());
-    const sha256 = await sha256File(destinationPath);
-    const metadata = state.recoveryChainId ? {
-      formatVersion: 2,
-      databaseName: config.databaseName,
-      recoveryChainId: state.recoveryChainId,
-      baselineFile,
-      binlogName: logName,
-      copiedAt,
-      size: sourceInfo.size,
-      sha256,
-    } : {
-      formatVersion: 1,
-      databaseName: config.databaseName,
-      binlogName: logName,
-      copiedAt,
-      size: sourceInfo.size,
-      sha256,
-    };
-    const signature = createHmac('sha256', config.signingKey)
-      .update(state.recoveryChainId ? 'hb-oms-binlog-backup-v2\0' : 'hb-oms-binlog-backup-v1\0')
-      .update(state.recoveryChainId
-        ? JSON.stringify([
-          metadata.databaseName,
-          metadata.recoveryChainId,
-          metadata.baselineFile,
-          metadata.binlogName,
-          metadata.copiedAt,
-          metadata.size,
-          metadata.sha256,
-        ])
-        : JSON.stringify([
-          metadata.databaseName,
-          metadata.binlogName,
-          metadata.copiedAt,
-          metadata.size,
-          metadata.sha256,
-        ]))
-      .digest('hex');
-    await writeFile(`${destinationPath}.json`, JSON.stringify({
-      ...metadata,
-      signatureAlgorithm: 'HMAC-SHA256',
-      signature,
-    }), { encoding: 'utf8', mode: 0o600 });
     lastArchived = logName;
   }
 
@@ -193,6 +220,30 @@ async function storedFiles(dir: string, pattern: RegExp): Promise<StoredFile[]> 
   return files.sort((a, b) => b.mtimeMs - a.mtimeMs);
 }
 
+/**
+ * 仍保留在磁盘上的全量备份各自的 binlog 起点。起点及其之后的同前缀日志是这些全量做时间点恢复
+ * 的必需品，清理时不得删除。签名校验失败的全量不会作为恢复点暴露，也就不需要保护。
+ */
+async function retainedBaselines(
+  config: DatabaseAutoBackupConfigFile,
+  state: DatabaseAutoBackupStateFile,
+): Promise<Array<{ prefix: string; sequence: number }>> {
+  const names = new Set<string>();
+  // V1 全量的起点只登记在状态文件里；当前链的起点也以此为准。
+  if (state.binlogBaselineFile) names.add(state.binlogBaselineFile);
+  for (const file of await storedFiles(DATABASE_AUTO_BACKUP_FULL_DIR, /\.hbomsbak$/)) {
+    try {
+      const manifest = await readAndVerifySignedBackupManifest(file.path, config.signingKey, config.databaseName);
+      if (manifest.formatVersion === 2 && manifest.backupKind === 'automatic' && manifest.binlogFile) {
+        names.add(manifest.binlogFile);
+      }
+    } catch {
+      // 无法验证的全量不可用于恢复，跳过即可。
+    }
+  }
+  return [...names].map(parseBinlogName).filter((item): item is NonNullable<typeof item> => Boolean(item));
+}
+
 async function cleanupAndMeasure(
   config: DatabaseAutoBackupConfigFile,
   state: DatabaseAutoBackupStateFile,
@@ -211,10 +262,24 @@ async function cleanupAndMeasure(
       await rm(file.path, { force: true });
     }
   }
+  // 增量日志按「是否仍被保留的全量依赖」清理，而不是只看文件时间：每日全量连续失败超过保留期时，
+  // 纯按时间删会把最近那份全量的接续日志删掉，使它只能恢复到全量时刻。
+  const protectedFrom = await retainedBaselines(config, state);
   const incrementalFiles = await storedFiles(DATABASE_AUTO_BACKUP_INCREMENTAL_DIR, /^(?!.*\.json$)(?!.*\.part$).+$/);
   for (const file of incrementalFiles) {
     if (file.mtimeMs >= cutoff) continue;
+    const parsed = parseBinlogName(file.name);
+    const needed = parsed && protectedFrom.some(
+      (baseline) => baseline.prefix === parsed.prefix && parsed.sequence >= baseline.sequence,
+    );
+    if (needed) continue;
     await Promise.all([rm(file.path, { force: true }), rm(`${file.path}.json`, { force: true })]);
+  }
+  // 孤立元数据（对应日志已不存在，如复制中途被杀留下的 .json）一并回收。
+  for (const file of await storedFiles(DATABASE_AUTO_BACKUP_INCREMENTAL_DIR, /\.json$/)) {
+    if (file.mtimeMs >= stalePartialCutoff) continue;
+    const dataExists = await stat(file.path.slice(0, -'.json'.length)).then(() => true).catch(() => false);
+    if (!dataExists) await rm(file.path, { force: true });
   }
 
   const keptFull = await storedFiles(DATABASE_AUTO_BACKUP_FULL_DIR, /\.hbomsbak$/);

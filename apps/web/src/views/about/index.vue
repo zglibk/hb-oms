@@ -669,6 +669,10 @@ onBeforeUnmount(() => {
    * 左栏内容高于主内容视口时，单纯 sticky 会在卡片底部进入视口后改为随页面上移。
    * 组件挂载后通过 ResizeObserver 读取 .main 的实际高度与内边距，动态写入可用高度；
    * CSS 公式只作为首帧测量完成前的兜底。卡片正文独立滚动，标题与刷新按钮保持固定。
+   *
+   * sticky 的 top 必须为 0：top 相对滚动容器（.main）的内容原点起算，而 .main 的
+   * 页面内边距已经提供了顶部间隙。再写 top: var(--hb-page-padding) 会把这份内边距
+   * 重复计算一次，左栏在页面顶部时反而比右栏低一个内边距（实测下移 16px）。
    */
   --overview-available-height: calc(
     100vh - 3.5rem - 2rem - var(--hb-page-padding) - var(--hb-page-padding)
@@ -677,7 +681,7 @@ onBeforeUnmount(() => {
     100dvh - 3.5rem - 2rem - var(--hb-page-padding) - var(--hb-page-padding)
   );
   position: sticky;
-  top: var(--hb-page-padding);
+  top: 0;
   max-height: var(--overview-available-height);
 }
 

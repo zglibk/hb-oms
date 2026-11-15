@@ -302,10 +302,28 @@ async function main(): Promise<void> {
   let state = await readJson<RestoreJobState>(statePath);
   let databaseChanged = false;
   let safetyCreated = false;
+  let chainInvalidated = false;
+  let restoreCommitted = false;
 
   const update = async (patch: Partial<RestoreJobState>) => {
     state = { ...state, ...patch, updatedAt: shanghaiNow() };
     await writeJsonAtomic(statePath, state);
+  };
+
+  /**
+   * 任务终态后的收尾：解除维护模式与备份锁、按需拉起新全量、删除敏感临时文件。
+   * 每一步各自吞错，绝不向上抛——收尾失败不能反过来改写已经确定的还原结果。
+   */
+  const finishJob = async () => {
+    await rm(DATABASE_RESTORE_MAINTENANCE_PATH, { force: true }).catch(() => undefined);
+    await rm(DATABASE_AUTO_BACKUP_LOCK_DIR, { recursive: true, force: true }).catch(() => undefined);
+    // 旧链已作废，自动备份启用时立即建立新全量基线（锁已释放，新任务才拿得到锁）。
+    if (chainInvalidated) await startManagedAutomaticFullBackup();
+    await Promise.all([
+      rm(credentialPath, { force: true }), rm(restorePath, { force: true }),
+      rm(safetyPath, { force: true }), rm(jobPath, { force: true }),
+      rm(join(jobDir, 'binlogs'), { recursive: true, force: true }),
+    ].map((task) => task.catch(() => undefined)));
   };
 
   try {
@@ -315,6 +333,12 @@ async function main(): Promise<void> {
     await update({ status: 'running', stage: 'safety-backup', progress: 10, message: '正在自动备份还原前的当前数据库' });
     await dumpDatabase(config, credentialPath, safetyPath);
     safetyCreated = true;
+
+    // 导入与回滚都关闭 sql_log_bin，而迁移、重启期间的写入仍进 binlog：从这里起无论还原成功、
+    // 回滚还是 critical，旧恢复链都不能再跨越本次还原。必须在改动数据库前作废——作废失败时
+    // 数据库尚未改动，任务安全终止；放到收尾再做，回滚分支就会漏掉（旧链会把不匹配的事件接上）。
+    await invalidateAutomaticRecoveryChain();
+    chainInvalidated = true;
 
     await update({ stage: 'restore', progress: 30, message: `正在导入 ${config.fullBackupTime} 的完整备份` });
     databaseChanged = true;
@@ -354,22 +378,7 @@ async function main(): Promise<void> {
       1,
       `已从${config.recoverySource === 'server' ? '服务器恢复点' : config.backupFormat === 'signed' ? '签名备份包' : '旧版备份'}还原数据库，恢复时间点 ${config.backupTime}，增量日志 ${config.incrementalFiles.length} 份`,
     ).catch(() => undefined);
-    const completedAt = shanghaiNow();
-    await update({
-      status: 'succeeded', stage: 'completed', progress: 100,
-      message: `数据库已安全还原到 ${config.backupTime}，结构迁移和就绪检查均已通过`,
-      completedAt,
-    });
-    await invalidateAutomaticRecoveryChain();
-    await rm(DATABASE_RESTORE_MAINTENANCE_PATH, { force: true });
-    await rm(DATABASE_AUTO_BACKUP_LOCK_DIR, { recursive: true, force: true });
-    // 还原导入关闭了 sql_log_bin，原有增量链不可再跨越该时间点；自动备份启用时立即建立新全量基线。
-    await startManagedAutomaticFullBackup();
-    await Promise.all([
-      rm(credentialPath, { force: true }), rm(restorePath, { force: true }),
-      rm(safetyPath, { force: true }), rm(jobPath, { force: true }),
-      rm(join(jobDir, 'binlogs'), { recursive: true, force: true }),
-    ]);
+    restoreCommitted = true;
   } catch (error) {
     const primaryError = errorText(error);
     if (databaseChanged && safetyCreated) {
@@ -392,15 +401,8 @@ async function main(): Promise<void> {
           message: `还原失败，但已自动恢复操作前数据库：${primaryError}`,
           completedAt: shanghaiNow(), rollbackSucceeded: true,
         });
-        await rm(DATABASE_RESTORE_MAINTENANCE_PATH, { force: true });
-        await rm(DATABASE_AUTO_BACKUP_LOCK_DIR, { recursive: true, force: true });
-        await Promise.all([
-          rm(credentialPath, { force: true }), rm(restorePath, { force: true }),
-          rm(safetyPath, { force: true }), rm(jobPath, { force: true }),
-          rm(join(jobDir, 'binlogs'), { recursive: true, force: true }),
-        ]);
-        return;
       } catch (rollbackError) {
+        // critical：保留维护模式、备份锁与安全备份文件，留给运维人工处置。
         await update({
           status: 'critical', stage: 'rollback-failed', progress: 100,
           message: `还原失败且自动回滚未完成，系统继续保持维护模式，请立即联系运维人员。还原错误：${primaryError}；回滚错误：${errorText(rollbackError)}`,
@@ -409,21 +411,28 @@ async function main(): Promise<void> {
         process.exitCode = 2;
         return;
       }
+    } else {
+      await update({
+        status: 'failed', stage: 'precheck-failed', progress: 100,
+        message: `还原尚未改动数据库即停止：${primaryError}`,
+        completedAt: shanghaiNow(), rollbackSucceeded: true,
+      });
     }
-
-    await update({
-      status: 'failed', stage: 'precheck-failed', progress: 100,
-      message: `还原尚未改动数据库即停止：${primaryError}`,
-      completedAt: shanghaiNow(), rollbackSucceeded: true,
-    });
-    await rm(DATABASE_RESTORE_MAINTENANCE_PATH, { force: true });
-    await rm(DATABASE_AUTO_BACKUP_LOCK_DIR, { recursive: true, force: true });
-    await Promise.all([
-      rm(credentialPath, { force: true }), rm(restorePath, { force: true }),
-      rm(safetyPath, { force: true }), rm(jobPath, { force: true }),
-      rm(join(jobDir, 'binlogs'), { recursive: true, force: true }),
-    ]);
+    await finishJob();
     process.exitCode = 1;
+    return;
+  }
+
+  // 还原已提交：此后的步骤只是收尾，任何失败都不得触发回滚或改写成功结果。
+  if (restoreCommitted) {
+    await update({
+      status: 'succeeded', stage: 'completed', progress: 100,
+      message: `数据库已安全还原到 ${config.backupTime}，结构迁移和就绪检查均已通过`,
+      completedAt: shanghaiNow(),
+    }).catch((error) => {
+      process.stderr.write(`还原已成功，但写入完成状态失败：${errorText(error)}\n`);
+    });
+    await finishJob();
   }
 }
 
