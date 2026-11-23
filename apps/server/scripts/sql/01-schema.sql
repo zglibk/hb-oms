@@ -267,7 +267,8 @@ CREATE TABLE IF NOT EXISTS t_order (
   KEY idx_customer (customer_id),
   KEY idx_status (status),
   KEY idx_production_no (production_no),
-  KEY idx_order_date (order_date)
+  KEY idx_order_date (order_date),
+  KEY idx_order_created_at (created_at, id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='订单主表（四级结构第一级）';
 
 CREATE TABLE IF NOT EXISTS t_order_product (

@@ -273,6 +273,7 @@ export const PERMISSIONS: PermSeed[] = [
   // 系统配置（移植自 hb-mes，不含审批管理——OMS 无审核流）
   { perm_code: 'system:config', perm_name: '系统配置', perm_type: 1, parent_code: 'system', menu_path: '/system/config', component: 'system/config/index', icon: 'Tools', sort: 9 },
   { perm_code: 'config:update', perm_name: '修改配置', perm_type: 2, parent_code: 'system:config', sort: 1 },
-  // 注：system:danger（清理业务测试数据）仅授予 admin
+  // 数据库运维专属权限仅授予 admin，试单清理由独立权限控制。
   { perm_code: 'system:danger', perm_name: '危险操作', perm_type: 2, parent_code: 'system:config', sort: 2 },
+  { perm_code: 'config:cleanup', perm_name: '清理业务测试数据', perm_type: 2, parent_code: 'system:config', sort: 3 },
 ];

@@ -1437,7 +1437,7 @@ export class FinishedStockService {
 
   /** 编辑：仅草稿可改（已确认单禁改禁删，只能红字冲销，§7.1）；明细整体重建 */
   async update(id: number, dto: UpdateFinishedDocDto, user: CurrentUserPayload) {
-    return this.dataSource.transaction(async (mgr) => {
+    return this.dataSource.transaction('READ COMMITTED', async (mgr) => {
       const doc = await this.lockDoc(mgr, id);
       this.assertDraft(doc, '编辑');
       await this.ownership.assertCanModify('finished', doc, user, '编辑');
@@ -1447,6 +1447,8 @@ export class FinishedStockService {
       if (doc.bizType !== FINISHED_BIZ_TYPE.OPENING_BALANCE) {
         assertBusinessDateNotFuture(dto.docDate, '单据日期');
       }
+      // 与新建单据共用订单行锁。若等待期间试单已清理，随后读取快照时会拒绝该明细。
+      await this.orderReferenceLock.lockByProductIds(mgr, dto.items.map((item) => item.orderProductId));
       await mgr.getRepository(FinishedDoc).update(id, {
         docDate: dto.docDate,
         workTeam: dto.workTeam ?? null,

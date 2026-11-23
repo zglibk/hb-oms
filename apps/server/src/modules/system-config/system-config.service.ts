@@ -1,7 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { Injectable, BadRequestException } from '@nestjs/common';
+import { Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, Repository } from 'typeorm';
+import { Repository } from 'typeorm';
 import {
   AUTO_SCROLL_SPEED_DEFAULT,
   DIMENSION_UNIT,
@@ -24,7 +24,6 @@ export class SystemConfigService {
   constructor(
     @InjectRepository(SystemConfig)
     private readonly repo: Repository<SystemConfig>,
-    private readonly dataSource: DataSource,
   ) {}
 
   private normalizeUploadFields<T extends SystemConfig | UpdateSystemConfigDto>(data: T): T {
@@ -287,89 +286,4 @@ export class SystemConfigService {
 </html>`;
   }
 
-  // ===================== 危险操作：业务数据清理 =====================
-
-  /**
-   * 清理业务测试数据（订单/排产/外协/消息/日志/文件/单号序列），
-   * 保留系统配置（用户/角色/权限/菜单/部门）、物料主数据、字典主数据。
-   *
-   * 技术性安全判断：订单数 > 50 视为已正式使用，拒绝清理。
-   * 即使超级管理员也无法清理，避免误删生产数据。
-   *
-   * @param user  执行清理的操作人（用于审计日志）
-   * @param confirm  二次确认口令，必须为 "清理" 二字
-   */
-  async cleanupBusinessData(
-    user: { id: number; username: string; realName: string },
-    confirm: string,
-  ): Promise<{ truncated: string[]; orderCount: number }> {
-    // 1. 二次确认口令校验
-    if (confirm !== '清理') {
-      throw new BadRequestException('请输入正确的确认口令「清理」');
-    }
-
-    // 2. 技术性安全判断：订单数 > 50 视为已正式使用，拒绝清理
-    const orderCount: number = await this.dataSource.query(
-      'SELECT COUNT(*) AS cnt FROM t_order',
-    ).then((rows: any[]) => Number(rows[0]?.cnt ?? 0));
-
-    if (orderCount > 50) {
-      throw new BadRequestException(
-        `检测到 ${orderCount} 条订单数据，系统疑似已正式投入使用，为安全起见禁止清理。如确需清理，请直接在数据库手动执行 scripts/ops/cleanup-business-data.sql。`,
-      );
-    }
-
-    // 3. 按依赖反向顺序清空 OMS 业务表（保留主数据与系统配置）。
-    //    顺序＝从下游到上游：成品余额/明细/单头 → 装配 → 外发 → 订单四级 → 日志/文件/采番。
-    const truncated = [
-      't_finished_balance',
-      't_finished_item',
-      't_finished_doc',
-      't_assembly_batch',
-      't_outsource_part',
-      't_part_adjust',
-      't_part_balance',
-      't_order_part',
-      't_order_part_group',
-      't_order_product',
-      't_order',
-      't_operation_log',
-      't_file',
-      't_no_sequence',
-    ];
-
-    // 改用可回滚的 DELETE + 显式事务（安全审查 P1）：
-    //   MySQL 的 TRUNCATE 是 DDL，会「隐式提交」并终止当前事务，此前用
-    //   dataSource.transaction 包裹 TRUNCATE 属于虚假保护——中途失败无法回滚，
-    //   且异常路径下连接可能带着 FOREIGN_KEY_CHECKS=0 归还连接池，污染后续请求。
-    // 现方案：
-    //   1. 独占一个 QueryRunner，会话级变量的作用域与回滚范围均可控；
-    //   2. DELETE 可参与事务，任一表失败则整体回滚；
-    //   3. finally 中无条件恢复 FOREIGN_KEY_CHECKS 并释放连接；
-    //   4. 不重置代理主键自增值，避免在提交后执行无法回滚的 ALTER TABLE。
-    const runner = this.dataSource.createQueryRunner();
-    await runner.connect();
-    try {
-      await runner.query('SET FOREIGN_KEY_CHECKS = 0');
-      await runner.startTransaction();
-      try {
-        for (const table of truncated) {
-          await runner.query(`DELETE FROM ${table}`);
-        }
-        await runner.commitTransaction();
-      } catch (e) {
-        await runner.rollbackTransaction();
-        throw e;
-      }
-    } finally {
-      // 无论成功失败，必须恢复外键检查后再归还连接，防止污染连接池
-      try {
-        await runner.query('SET FOREIGN_KEY_CHECKS = 1');
-      } finally {
-        await runner.release();
-      }
-    }
-
-    return { truncated, orderCount };
-  }
 }

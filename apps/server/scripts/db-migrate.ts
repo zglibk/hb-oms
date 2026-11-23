@@ -149,6 +149,8 @@ const MIGRATIONS: string[] = [
   'migration-product-name-snapshots.sql',
   // 订单产品自身边别：单边卡口 SKU 不再重复展开左右，并归正存量流水边别
   'migration-order-product-side.sql',
+  // 订单创建日期索引与存量管理员的试单清理权限
+  'migration-business-cleanup.sql',
 ];
 
 /**
@@ -419,6 +421,16 @@ async function main() {
   }
   console.log(`  ✓ ${expectedColumns.length} 项关键列全部存在`);
   console.log(`  ✓ ${forbiddenColumns.length} 项已弃用列均已清除`);
+
+  const [cleanupIndex] = await db.query<Array<mysql.RowDataPacket & { COLUMN_NAME: string }>>(
+    `SELECT COLUMN_NAME FROM information_schema.STATISTICS
+      WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 't_order'
+        AND INDEX_NAME = 'idx_order_created_at' ORDER BY SEQ_IN_INDEX`,
+  );
+  if (cleanupIndex.map((row) => row.COLUMN_NAME).join(',') !== 'created_at,id') {
+    await db.end();
+    throw new Error('结构验证失败：订单创建日期索引定义不正确');
+  }
 
   await db.end();
   console.log('\n🎉 迁移完成');

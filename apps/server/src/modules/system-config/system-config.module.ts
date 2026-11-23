@@ -11,6 +11,7 @@ import { DatabaseAutoBackupService } from './database-auto-backup.service';
 import { ChangelogModule } from '../changelog/changelog.module';
 import { SystemAboutController } from './system-about.controller';
 import { SystemAboutService } from './system-about.service';
+import { BusinessCleanupService } from './business-cleanup.service';
 
 /**
  * 系统配置模块（移植自 hb-mes，按业务决策**不含审批管理**——OMS 无审核流，
@@ -26,6 +27,7 @@ import { SystemAboutService } from './system-about.service';
   providers: [
     SystemConfigService,
     SystemAboutService,
+    BusinessCleanupService,
     DatabaseOpsService,
     DatabaseRestoreService,
     DatabaseUpgradeService,

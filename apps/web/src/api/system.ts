@@ -433,14 +433,45 @@ export const getSystemAbout = () =>
 
 /* 审批管理不移植：OMS 无审核流（设计文档决策 #2） */
 
-/** 危险操作：清理业务测试数据（仅 admin） */
-export interface CleanupResult {
-  truncated: string[];
-  orderCount: number;
-  message: string;
+export interface CleanupDateRange {
+  dateFrom: string;
+  dateTo: string;
 }
-export const cleanupBusinessData = (confirm: string) =>
-  request.post<any, CleanupResult>('/api/system/config/cleanup', { confirm });
+
+export interface CleanupCounts {
+  orders: number;
+  products: number;
+  partGroups: number;
+  parts: number;
+  outsourceParts: number;
+  assemblyBatches: number;
+  finishedDocs: number;
+  finishedItems: number;
+  finishedBalances: number;
+}
+
+export interface CleanupPreview {
+  orders: Array<{
+    id: number;
+    orderNo: string;
+    productionNo: string | null;
+    customerName: string;
+    createdAt: string;
+  }>;
+  counts: CleanupCounts;
+  conflicts: string[];
+  previewToken: string | null;
+  expiresAt: number | null;
+}
+
+export const previewBusinessCleanup = (data: CleanupDateRange & {
+  page: number;
+  pageSize: number;
+  previewToken?: string;
+}) => request.post<unknown, CleanupPreview>('/api/system/config/cleanup/preview', data, { __silent: true } as any);
+
+export const cleanupBusinessData = (data: CleanupDateRange & { previewToken: string; confirm: string }) =>
+  request.post<unknown, { counts: CleanupCounts }>('/api/system/config/cleanup', data, { __silent: true } as any);
 
 // ===== 数据库运维（仅内置超级管理员） =====
 export type DatabaseOpsAction = 'update-policy' | 'restart-guard' | 'watchdog' | 'local-bind';

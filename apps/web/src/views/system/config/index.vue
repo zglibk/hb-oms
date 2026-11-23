@@ -490,69 +490,9 @@
           <DatabaseOpsTab :active="activeTab === 'databaseOps'" />
         </el-tab-pane>
 
-        <!-- Tab4：危险操作（仅 admin 可见）。
-             整个页签隐藏而非禁用：页签标题由 el-tabs 头部另行渲染，
-             禁用面板 div 拦不住用户切到该页签。 -->
-        <el-tab-pane
-          v-permission.hide="'system:danger'"
-          label="危险操作"
-          name="danger"
-        >
-          <div class="danger-zone">
-            <el-alert
-              type="error"
-              :closable="false"
-              show-icon
-              title="危险操作区"
-              description="以下操作不可恢复，仅超级管理员可执行。请确认你已了解后果后再操作。"
-            />
-
-            <el-card shadow="never" class="danger-card">
-              <div class="danger-card__title">清理业务测试数据</div>
-              <div class="danger-card__desc">
-                清除订单、排产、外协、消息、操作日志、文件记录及单号序列（重置为初始值）。
-                <strong>保留</strong>系统配置（用户/角色/权限）、物料主数据、字典主数据。
-              </div>
-              <ul class="danger-card__list">
-                <li>适用场景：部署前清理测试阶段产生的业务数据</li>
-                <li>安全判断：订单数 &gt; 50 条时视为已正式使用，<strong>即使超级管理员也无法清理</strong></li>
-                <li>清理后请同步删除服务器 <code>uploads/</code> 目录下的孤儿文件</li>
-              </ul>
-
-              <el-form label-width="100px" class="danger-form">
-                <el-form-item label="确认口令">
-                  <el-input
-                    v-model="cleanupConfirm"
-                    name="cleanupConfirm"
-                    placeholder='请输入“清理”二字以确认…'
-                    :disabled="cleaning"
-                    autocomplete="off"
-                    :spellcheck="false"
-                    style="width: 240px"
-                  />
-                </el-form-item>
-                <el-form-item>
-                  <el-button
-                    type="danger"
-                    :loading="cleaning"
-                    :disabled="cleanupConfirm !== '清理'"
-                    @click="onCleanup"
-                  >执行清理</el-button>
-                </el-form-item>
-              </el-form>
-
-              <el-alert
-                v-if="cleanupResult"
-                :type="cleanupError ? 'error' : 'success'"
-                :closable="false"
-                show-icon
-                aria-live="polite"
-                :title="cleanupError ? '清理失败' : '清理完成'"
-                :description="cleanupError || cleanupResult.message"
-                style="margin-top: 12px"
-              />
-            </el-card>
-          </div>
+        <!-- 试单清理页签同时按内置角色与独立操作权限控制。 -->
+        <el-tab-pane v-if="canCleanup" label="危险操作" name="danger">
+          <BusinessCleanupTab v-if="activeTab === 'danger'" />
         </el-tab-pane>
       </el-tabs>
     </el-card>
@@ -564,27 +504,30 @@
 // 不显式命名会导致缓存互相顶替、onActivated 打在错误实例上（刷新失效）。
 defineOptions({ name: 'SystemConfigPage' });
 
-import { ref, reactive, onActivated, onMounted, watch } from 'vue';
+import { computed, ref, reactive, onActivated, onMounted, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { Plus } from '@element-plus/icons-vue';
-import { ElMessage, ElMessageBox, type UploadFile } from 'element-plus';
+import { ElMessage, type UploadFile } from 'element-plus';
 import { uploadFile } from '@/api/file';
 import {
   getSystemConfig,
   updateSystemConfig,
-  cleanupBusinessData,
   getRoleList,
   type SystemConfig,
-  type CleanupResult,
 } from '@/api/system';
 import { formatDateTime } from '@/utils/date';
 import { useThemeStore } from '@/stores/theme';
 import { useFeatureStore } from '@/stores/feature';
+import { useUserStore } from '@/stores/user';
 import { normalizeUploadUrl } from '@/utils/upload-url';
 import InlineImageCropper from '@/components/InlineImageCropper.vue';
 import ScreenKeyTab from './ScreenKeyTab.vue';
 import DatabaseOpsTab from './DatabaseOpsTab.vue';
+import BusinessCleanupTab from './BusinessCleanupTab.vue';
 import {
+  ADMIN_ROLE_CODE,
+  SUPER_ADMIN_ROLE_CODE,
+  SUPER_ADMIN_USERNAME,
   AUTO_SCROLL_SPEED_DEFAULT,
   AUTO_SCROLL_SPEED_MAX,
   AUTO_SCROLL_SPEED_MIN,
@@ -594,12 +537,22 @@ const loading = ref(false);
 const saving = ref(false);
 const route = useRoute();
 const router = useRouter();
+const userStore = useUserStore();
+const canCleanup = computed(() => {
+  const isSuperAdmin = userStore.userInfo?.username === SUPER_ADMIN_USERNAME &&
+    userStore.roles.includes(SUPER_ADMIN_ROLE_CODE);
+  return (isSuperAdmin || userStore.roles.includes(ADMIN_ROLE_CODE)) && userStore.hasPermission('config:cleanup');
+});
 const validTabs = ['company', 'loginBg', 'fields', 'query', 'scroll', 'dataPerm', 'screen', 'databaseOps', 'danger'] as const;
 type TabName = (typeof validTabs)[number];
-const initialTab = validTabs.includes(route.query.tab as TabName)
-  ? (route.query.tab as TabName)
+const requestedTab = route.query.tab as TabName;
+const initialTab = validTabs.includes(requestedTab) && (requestedTab !== 'danger' || canCleanup.value)
+  ? requestedTab
   : 'company';
 const activeTab = ref<TabName>(initialTab);
+watch(canCleanup, (allowed) => {
+  if (!allowed && activeTab.value === 'danger') activeTab.value = 'company';
+});
 // URL 反映状态：Tab 切换同步到 query，支持深链/刷新保持
 watch(activeTab, (tab) => {
   if (route.query.tab !== tab) {
@@ -609,48 +562,12 @@ watch(activeTab, (tab) => {
 const themeStore = useThemeStore();
 const featureStore = useFeatureStore();
 
-/* 危险操作：业务数据清理 */
-const cleanupConfirm = ref('');
-const cleaning = ref(false);
-const cleanupResult = ref<CleanupResult | null>(null);
-const cleanupError = ref('');
-
 function resetScrollSpeeds() {
   form.homeOwedScrollSpeed = AUTO_SCROLL_SPEED_DEFAULT;
   form.homeOutsourceScrollSpeed = AUTO_SCROLL_SPEED_DEFAULT;
   form.screenOverdueScrollSpeed = AUTO_SCROLL_SPEED_DEFAULT;
   form.screenOutsourceScrollSpeed = AUTO_SCROLL_SPEED_DEFAULT;
   form.changelogScrollSpeed = AUTO_SCROLL_SPEED_DEFAULT;
-}
-
-async function onCleanup() {
-  if (cleanupConfirm.value !== '清理') {
-    ElMessage.warning('请输入确认口令「清理」');
-    return;
-  }
-  // 二次确认弹窗
-  try {
-    await ElMessageBox.confirm(
-      '此操作将清除所有订单、排产、外协、消息、日志数据，且不可恢复！确定继续？',
-      '危险操作确认',
-      { type: 'error', confirmButtonText: '确认清理', cancelButtonText: '取消' },
-    );
-  } catch {
-    return; // 用户取消
-  }
-  cleaning.value = true;
-  cleanupError.value = '';
-  cleanupResult.value = null;
-  try {
-    cleanupResult.value = await cleanupBusinessData(cleanupConfirm.value);
-    ElMessage.success('清理完成');
-    cleanupConfirm.value = '';
-  } catch (err: any) {
-    cleanupError.value = err?.message || '清理失败，请重试';
-    ElMessage.error(cleanupError.value);
-  } finally {
-    cleaning.value = false;
-  }
 }
 
 /** 表单数据（与 SystemConfig 接口字段对齐） */
@@ -989,62 +906,11 @@ onActivated(() => {
   line-height: 1.6;
 }
 
-/* 危险操作区 */
 .config-audit {
   margin-top: 4px;
   padding-left: 4px;
   color: var(--el-text-color-secondary);
   font-size: 12px;
-}
-
-.danger-zone {
-  max-width: 760px;
-  padding: 16px 0;
-  display: flex;
-  flex-direction: column;
-  gap: 16px;
-}
-
-.danger-card {
-  border: 1px solid var(--el-color-danger-light-9);
-
-  :deep(.el-card__body) {
-    padding: 20px;
-  }
-
-  &__title {
-    font-size: 15px;
-    font-weight: 600;
-    color: var(--el-color-danger);
-    margin-bottom: 8px;
-  }
-
-  &__desc {
-    font-size: 13px;
-    color: var(--el-text-color-regular);
-    line-height: 1.7;
-    margin-bottom: 10px;
-  }
-
-  &__list {
-    font-size: 12px;
-    color: var(--el-text-color-secondary);
-    line-height: 1.8;
-    padding-left: 18px;
-    margin: 0 0 16px;
-
-    code {
-      background: var(--el-fill-color-light);
-      padding: 1px 5px;
-      border-radius: 3px;
-      font-family: Consolas, Monaco, monospace;
-      color: var(--el-color-warning);
-    }
-  }
-}
-
-.danger-form {
-  margin-top: 4px;
 }
 
 /* 手机端适配 */

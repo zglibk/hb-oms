@@ -29,7 +29,9 @@ import {
 } from '../../common/decorators/current-user.decorator';
 import { Public } from '../../common/decorators/public.decorator';
 import { SkipTransform } from '../../common/decorators/skip-transform.decorator';
-import { SUPER_ADMIN_ROLE_CODE, SUPER_ADMIN_USERNAME } from '@hb-oms/shared';
+import { ADMIN_ROLE_CODE, SUPER_ADMIN_ROLE_CODE, SUPER_ADMIN_USERNAME } from '@hb-oms/shared';
+import { BusinessCleanupService } from './business-cleanup.service';
+import { ExecuteBusinessCleanupDto, PreviewBusinessCleanupDto } from './dto/business-cleanup.dto';
 import { DatabaseOpsService } from './database-ops.service';
 import {
   ApplyDatabaseOpsDto,
@@ -66,6 +68,7 @@ export class SystemConfigController {
     private readonly databaseAutoBackup: DatabaseAutoBackupService,
     private readonly databaseRestore: DatabaseRestoreService,
     private readonly databaseUpgrade: DatabaseUpgradeService,
+    private readonly businessCleanup: BusinessCleanupService,
   ) {}
 
   private assertSuperAdmin(user: CurrentUserPayload): void {
@@ -157,30 +160,28 @@ export class SystemConfigController {
     res.send(html);
   }
 
-  /**
-   * 危险操作：清理业务测试数据
-   * 仅 admin 角色可执行；订单数 > 50 时视为已正式使用，拒绝清理。
-   * 前端需输入确认口令「清理」二次确认。
-   */
-  @Post('cleanup')
-  @RequirePermissions('system:danger')
-  @OperationLog('系统管理', '清理业务测试数据')
-  async cleanup(@Body() body: { confirm?: string }, @CurrentUser() user: CurrentUserPayload) {
-    // 仅内置 admin 超级管理员账号可执行此操作（权限 + 身份双重校验）
-    if (
-      user.username !== SUPER_ADMIN_USERNAME ||
-      !user.roleCodes?.includes(SUPER_ADMIN_ROLE_CODE)
-    ) {
-      throw new ForbiddenException('仅超级管理员可执行此操作');
+  private assertCleanupOperator(user: CurrentUserPayload): void {
+    const isSuperAdmin = user.username === SUPER_ADMIN_USERNAME && user.roleCodes.includes(SUPER_ADMIN_ROLE_CODE);
+    if (!isSuperAdmin && !user.roleCodes.includes(ADMIN_ROLE_CODE)) {
+      throw new ForbiddenException('仅管理员和内置超级管理员可清理业务测试数据');
     }
-    const result = await this.service.cleanupBusinessData(
-      { id: user.id, username: user.username, realName: user.realName },
-      body.confirm ?? '',
-    );
-    return {
-      ...result,
-      message: `已清理 ${result.truncated.length} 张业务表，原订单数 ${result.orderCount}。系统配置与主数据已保留。`,
-    };
+  }
+
+  /** 预览订单创建日期范围内的试单与关联单据。 */
+  @Post('cleanup/preview')
+  @RequirePermissions('config:cleanup')
+  previewCleanup(@Body() dto: PreviewBusinessCleanupDto, @CurrentUser() user: CurrentUserPayload) {
+    this.assertCleanupOperator(user);
+    return this.businessCleanup.preview(dto, user.id);
+  }
+
+  /** 清理前核对同一账号预览过的日期范围及受影响记录。 */
+  @Post('cleanup')
+  @RequirePermissions('config:cleanup')
+  @OperationLog('系统管理', '清理业务测试数据', { redactBodyFields: ['confirm', 'previewToken'] })
+  cleanup(@Body() dto: ExecuteBusinessCleanupDto, @CurrentUser() user: CurrentUserPayload) {
+    this.assertCleanupOperator(user);
+    return this.businessCleanup.execute(dto, user.id);
   }
 
   /** 数据库运维状态与版本信息（权限与内置账号身份双重校验）。 */
