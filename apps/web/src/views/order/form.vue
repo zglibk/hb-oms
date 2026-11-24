@@ -1003,7 +1003,9 @@ async function init() {
       const isCopy = !editId.value;
       const row = await getOrderDetail(sourceId);
       const linkedCustomer = customers.value.find((customer) => customer.id === row.customerId);
-      customerCodeSnapshot.value = isCopy ? linkedCustomer?.customerCode ?? null : row.customerCode ?? null;
+      customerCodeSnapshot.value = isCopy
+        ? linkedCustomer?.customerCode ?? null
+        : row.customerCode ?? row.legacyCustomerCode ?? null;
       if (isCopy) {
         copyHint.value =
           `已复制 ${row.orderNo} 的内容，PO#/交期已清空，请填写新的订单交期` +

@@ -409,6 +409,7 @@ interface ItemRow {
   orderNo: string | null;
   customerName: string | null;
   customerCode?: string | null;
+  legacyCustomerCode?: string | null;
   productionNo: string | null;
   itemNo: string | null;
   productName: string | null;
@@ -767,7 +768,8 @@ function confirmPick() {
       side: o.side,
       orderNo: o.orderNo,
       customerName: o.customerName,
-        customerCode: o.customerCode,
+      customerCode: o.customerCode,
+      legacyCustomerCode: o.legacyCustomerCode,
       productionNo: o.productionNo,
       itemNo: o.itemNo,
       productName: o.productName,

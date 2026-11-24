@@ -374,6 +374,8 @@ interface ItemRow {
   orderNo: string | null;
   customerName: string | null;
   customerCode?: string | null;
+  legacyCustomerCode?: string | null;
+  deliveryCustomerName?: string;
   productionNo: string | null;
   itemNo: string | null;
   productName: string | null;
@@ -458,9 +460,8 @@ const overOrderRows = computed(() =>
     ? form.items.filter((it) => (it.quantity || 0) > it.deliveryOwed)
     : [],
 );
-const selectedCustomerName = computed(() =>
-  isSaleOutbound.value ? String(form.items[0]?.customerName ?? '').trim() : '',
-);
+const deliveryCustomerNameOf = (row: ItemRow) => row.deliveryCustomerName ?? row.customerName?.trim() ?? '';
+const selectedCustomerName = computed(() => form.items[0] ? deliveryCustomerNameOf(form.items[0]) : null);
 const selectedCustomerLabel = computed(() =>
   form.items[0] ? displayCustomer(form.items[0]) : '',
 );
@@ -499,7 +500,9 @@ async function init() {
       side: it.side,
       orderNo: it.orderNo,
       customerName: it.customerName,
-        customerCode: it.customerCode,
+      customerCode: it.customerCode,
+      legacyCustomerCode: it.legacyCustomerCode,
+      deliveryCustomerName: it.deliveryCustomerName,
       productionNo: it.productionNo,
       itemNo: it.itemNo,
       productName: it.productName,
@@ -769,6 +772,8 @@ async function initializePicker() {
         orderNo: o.orderNo,
         customerName: o.customerName,
         customerCode: o.customerCode,
+        legacyCustomerCode: o.legacyCustomerCode,
+        deliveryCustomerName: o.deliveryCustomerName,
         productionNo: o.productionNo,
         itemNo: o.itemNo,
         productModel: o.productModel,
@@ -830,8 +835,8 @@ function isSelectable(row: ItemRow): boolean {
     return false;
   }
   return !isSaleOutbound.value
-    || !selectedCustomerName.value
-    || String(row.customerName ?? '').trim() === selectedCustomerName.value;
+    || selectedCustomerName.value === null
+    || deliveryCustomerNameOf(row) === selectedCustomerName.value;
 }
 function onPickChange(rows: ItemRow[]) {
   picked.value = rows as PickerRow[];
@@ -841,8 +846,8 @@ function confirmPick() {
     if (form.items.some((it) => it.orderProductId === o.orderProductId && it.side === o.side)) return;
     if (
       isSaleOutbound.value
-      && selectedCustomerName.value
-      && String(o.customerName ?? '').trim() !== selectedCustomerName.value
+      && selectedCustomerName.value !== null
+      && deliveryCustomerNameOf(o) !== selectedCustomerName.value
     ) {
       ElMessage.warning(`一张销售出库单只能选择客户「${selectedCustomerLabel.value}」的产品`);
       return;
@@ -852,7 +857,9 @@ function confirmPick() {
       side: o.side,
       orderNo: o.orderNo,
       customerName: o.customerName,
-        customerCode: o.customerCode,
+      customerCode: o.customerCode,
+      legacyCustomerCode: o.legacyCustomerCode,
+      deliveryCustomerName: o.deliveryCustomerName,
       productionNo: o.productionNo,
       itemNo: o.itemNo,
       productName: o.productName,

@@ -369,7 +369,7 @@ export class ProductSummaryService {
     ];
     const prodParams: Array<string | number> = [...pids, ORDER_STATUS.CANCELLED];
     if (query.customerCode) {
-      prodWhere.push(`${orderCustomerCodeSql()} = ?`);
+      prodWhere.push(`BINARY ${orderCustomerCodeSql()} = BINARY ?`);
       prodParams.push(query.customerCode);
     } else if (query.customerName) {
       prodWhere.push('o.customer_name = ?');

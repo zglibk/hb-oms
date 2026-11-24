@@ -357,7 +357,7 @@ export class DashboardService {
    */
   async loadCustomerOwedTop(limit: number, customerNameHidden = false): Promise<Array<{ customerName: string; deliveryOwed: number }>> {
     const customer = customerNameHidden
-      ? `COALESCE(${orderCustomerCodeSql()}, IF(NULLIF(TRIM(o.customer_name), '') IS NULL, '（未填客户）', ?))`
+      ? `COALESCE(${orderCustomerCodeSql()}, IF(NULLIF(TRIM(o.customer_name), '') IS NULL, '（未填客户）', ?)) COLLATE utf8mb4_bin`
       : "IFNULL(NULLIF(o.customer_name, ''), '（未填客户）')";
     const rows: any[] = await this.dataSource.query(
       `SELECT ${customer} AS customerName,

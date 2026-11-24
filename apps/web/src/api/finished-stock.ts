@@ -11,6 +11,8 @@ export interface FinishedItemRow {
   orderNo: string | null;
   customerName: string | null;
   customerCode?: string | null;
+  legacyCustomerCode?: string | null;
+  deliveryCustomerName?: string;
   productionNo: string | null;
   itemNo: string | null;
   productName: string | null;
@@ -117,6 +119,8 @@ export interface StockGroupOption {
   orderNo: string | null;
   customerName: string | null;
   customerCode?: string | null;
+  legacyCustomerCode?: string | null;
+  deliveryCustomerName?: string;
   productionNo: string | null;
   itemNo: string | null;
   productModel: string | null;

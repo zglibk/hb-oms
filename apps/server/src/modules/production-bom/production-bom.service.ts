@@ -1,4 +1,4 @@
-import { CustomerDisplayService, orderCustomerCodeSql } from '../../common/services/customer-display.service';
+import { CustomerDisplayService, customerCodeSql } from '../../common/services/customer-display.service';
 import {
   BadRequestException,
   ConflictException,
@@ -159,7 +159,7 @@ export class ProductionBomService {
     if (query.keyword?.trim()) {
       qb.andWhere(
         `(b.drawingNo LIKE :kw OR b.productName LIKE :kw OR b.customerName LIKE :kw
-          OR ${orderCustomerCodeSql('b')} LIKE :kw
+          OR ${customerCodeSql('b')} LIKE :kw
           OR EXISTS (
             SELECT 1 FROM t_production_bom_item bi
             WHERE bi.bom_id = b.id AND (bi.item_name LIKE :kw OR bi.item_code LIKE :kw)
@@ -234,7 +234,7 @@ export class ProductionBomService {
         'p.dimension',
       ]);
     if (keyword?.trim()) {
-      qb.where(`(p.drawingNo LIKE :kw OR p.customerName LIKE :kw OR p.productName LIKE :kw OR ${orderCustomerCodeSql('p')} LIKE :kw)`, {
+      qb.where(`(p.drawingNo LIKE :kw OR p.customerName LIKE :kw OR p.productName LIKE :kw OR ${customerCodeSql('p')} LIKE :kw)`, {
         kw: `%${keyword.trim()}%`,
       });
     }
@@ -376,7 +376,8 @@ export class ProductionBomService {
     await this.assertUnique(data.header.drawingNo, data.header.version);
     return this.dataSource.transaction(async (manager) => {
       const repo = manager.getRepository(ProductionBom);
-      const saved = await repo.save(repo.create({ ...data.header, ...auditOnCreate(user) }));
+      const customer = await this.customerDisplay.customerSnapshot(manager, data.header);
+      const saved = await repo.save(repo.create({ ...data.header, ...customer, ...auditOnCreate(user) }));
       await this.saveItems(manager, saved.id, data.items);
       return { id: saved.id };
     });
@@ -388,7 +389,11 @@ export class ProductionBomService {
     const data = this.normalizePayload(dto);
     await this.assertUnique(data.header.drawingNo, data.header.version, id);
     await this.dataSource.transaction(async (manager) => {
-      await manager.getRepository(ProductionBom).update(id, { ...data.header, ...auditOnUpdate(user) });
+      const repo = manager.getRepository(ProductionBom);
+      const locked = await repo.findOne({ where: { id }, lock: { mode: 'pessimistic_write' } });
+      if (!locked) throw new NotFoundException('生产BOM不存在');
+      const customer = await this.customerDisplay.customerSnapshot(manager, data.header, locked);
+      await repo.update(id, { ...data.header, ...customer, ...auditOnUpdate(user) });
       await manager.getRepository(ProductionBomItem).delete({ bomId: id });
       await this.saveItems(manager, id, data.items);
     });
@@ -654,28 +659,6 @@ export class ProductionBomService {
     }
 
     const drawings = [...new Set(normalized.map((n) => n.data.header.drawingNo))];
-    const existing = drawings.length ? await this.bomRepo.find({ where: { drawingNo: In(drawings) } }) : [];
-    const existingByKey = new Map(existing.map((b) => [normalizedKey(b.drawingNo, b.version), b]));
-    if (codeColumn) {
-      const resolveCustomer = await this.customerDisplay.importResolver(normalized.map((row) => row.data.header.customerName ?? ''));
-      for (const row of normalized) {
-        const { header } = row.data;
-        try {
-          Object.assign(header, resolveCustomer(header.customerName ?? '', existingByKey.get(normalizedKey(header.drawingNo, header.version))));
-        } catch (error) {
-          errors.push(`第${row.row}行：${(error as Error).message}`);
-        }
-      }
-    }
-    if (!overwrite) {
-      for (const n of normalized) {
-        if (existingByKey.has(normalizedKey(n.data.header.drawingNo, n.data.header.version))) {
-          errors.push(`第${n.row}行：生产图号“${n.data.header.drawingNo}”版本“${n.data.header.version}”已存在（可开启覆盖更新）`);
-        }
-      }
-    }
-    if (errors.length) throw importRejected(errors, totalItems);
-
     const processRows = drawings.length ? await this.processRepo.find({ where: { drawingNo: In(drawings) } }) : [];
     const processByDrawing = new Map(processRows.map((p) => [p.drawingNo.toLocaleLowerCase(), p]));
     let created = 0;
@@ -683,6 +666,34 @@ export class ProductionBomService {
     await this.dataSource.transaction(async (manager) => {
       const bomRepo = manager.getRepository(ProductionBom);
       const itemRepo = manager.getRepository(ProductionBomItem);
+      const existing = await bomRepo.find({
+        where: { drawingNo: In(drawings) },
+        order: { id: 'ASC' },
+        lock: { mode: 'pessimistic_write' },
+      });
+      const existingByKey = new Map(existing.map((b) => [normalizedKey(b.drawingNo, b.version), b]));
+      if (!overwrite) {
+        for (const n of normalized) {
+          if (existingByKey.has(normalizedKey(n.data.header.drawingNo, n.data.header.version))) {
+            errors.push(`第${n.row}行：生产图号“${n.data.header.drawingNo}”版本“${n.data.header.version}”已存在（可开启覆盖更新）`);
+          }
+        }
+      }
+      if (codeColumn) {
+        const resolveCustomer = await this.customerDisplay.importResolver(
+          manager, normalized.map((row) => row.data.header.customerName ?? ''),
+        );
+        for (const row of normalized) {
+          const { header } = row.data;
+          try {
+            const previous = existingByKey.get(normalizedKey(header.drawingNo, header.version));
+            Object.assign(header, resolveCustomer(header.customerName ?? '', previous));
+          } catch (error) {
+            errors.push(`第${row.row}行：${(error as Error).message}`);
+          }
+        }
+      }
+      if (errors.length) throw importRejected(errors, totalItems);
       for (const n of normalized) {
         const data = n.data;
         const process = processByDrawing.get(data.header.drawingNo.toLocaleLowerCase());
@@ -690,6 +701,7 @@ export class ProductionBomService {
         const hit = existingByKey.get(normalizedKey(data.header.drawingNo, data.header.version));
         let bomId: number;
         if (hit) {
+          if (!codeColumn && data.header.customerName === hit.customerName) data.header.customerId = hit.customerId;
           await bomRepo.update(hit.id, { ...data.header, ...auditOnUpdate(user) });
           await itemRepo.delete({ bomId: hit.id });
           bomId = hit.id;

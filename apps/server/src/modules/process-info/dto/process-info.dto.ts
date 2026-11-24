@@ -35,7 +35,7 @@ export class CreateProcessInfoDto {
   @IsOptional()
   @Type(() => Number)
   @IsInt()
-  customerId?: number;
+  customerId?: number | null;
 
   @IsOptional()
   @IsString()

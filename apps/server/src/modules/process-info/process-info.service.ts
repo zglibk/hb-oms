@@ -1,4 +1,4 @@
-import { CustomerDisplayService, orderCustomerCodeSql } from '../../common/services/customer-display.service';
+import { CustomerDisplayService, customerCodeSql } from '../../common/services/customer-display.service';
 import {
   BadRequestException,
   ConflictException,
@@ -95,6 +95,7 @@ const FIELD_META: Array<{
 }> = [
   { field: 'drawingNo', label: '生产图号', scope: 'product' },
   { field: 'customerName', label: '客户名称', scope: 'product' },
+  { field: 'customerId', label: '客户档案 ID', scope: 'product' },
   { field: 'productName', label: '产品名称', scope: 'product' },
   { field: 'dimension', label: '规格', scope: 'product' },
   { field: 'machines', label: '机台(薄料)', scope: 'product' },
@@ -340,7 +341,7 @@ export class ProcessInfoService {
     const qb = this.repo.createQueryBuilder('p');
     if (query.keyword) {
       qb.andWhere(
-        `(p.drawingNo LIKE :kw OR p.customerName LIKE :kw OR p.productName LIKE :kw OR ${orderCustomerCodeSql('p')} LIKE :kw)`,
+        `(p.drawingNo LIKE :kw OR p.customerName LIKE :kw OR p.productName LIKE :kw OR ${customerCodeSql('p')} LIKE :kw)`,
         { kw: `%${query.keyword}%` },
       );
     }
@@ -368,10 +369,14 @@ export class ProcessInfoService {
     if (exists) throw new ConflictException(`生产图号「${dto.drawingNo}」已存在开单信息记录`);
     if (dto.reviewDate) dto.reviewDate = normalizeDate(dto.reviewDate);
     await this.normalizeDto(dto);
-    const saved = await this.repo.save(this.repo.create({ ...dto, ...auditOnCreate(user) }));
-    const hist = this.buildHistoryRow(saved, 'create', buildDiff(null, saved), user);
-    if (hist) await this.historyRepo.save(this.historyRepo.create(hist));
-    return { id: saved.id };
+    return this.dataSource.transaction(async (mgr) => {
+      const repo = mgr.getRepository(ProcessInfo);
+      const customer = await this.customerDisplay.customerSnapshot(mgr, dto);
+      const saved = await repo.save(repo.create({ ...dto, ...customer, ...auditOnCreate(user) }));
+      const hist = this.buildHistoryRow(saved, 'create', buildDiff(null, saved), user);
+      if (hist) await mgr.getRepository(ProcessInfoHistory).save(hist);
+      return { id: saved.id };
+    });
   }
 
   async update(id: number, dto: UpdateProcessInfoDto, user: CurrentUserPayload) {
@@ -383,15 +388,22 @@ export class ProcessInfoService {
     }
     if (dto.reviewDate) dto.reviewDate = normalizeDate(dto.reviewDate);
     await this.normalizeDto(dto);
-    const changes = buildDiff(item, { ...item, ...dto });
-    await this.repo.update(id, { ...dto, ...auditOnUpdate(user) });
-    const hist = this.buildHistoryRow(
-      { id, drawingNo: dto.drawingNo ?? item.drawingNo },
-      'update',
-      changes,
-      user,
-    );
-    if (hist) await this.historyRepo.save(this.historyRepo.create(hist));
+    await this.dataSource.transaction(async (mgr) => {
+      const repo = mgr.getRepository(ProcessInfo);
+      const current = await repo.findOne({ where: { id }, lock: { mode: 'pessimistic_write' } });
+      if (!current) throw new NotFoundException('开单信息不存在');
+      const customer = await this.customerDisplay.customerSnapshot(mgr, dto, current);
+      const patch = { ...dto, ...customer };
+      const changes = buildDiff(current, { ...current, ...patch });
+      await repo.update(id, { ...patch, ...auditOnUpdate(user) });
+      const hist = this.buildHistoryRow(
+        { id, drawingNo: dto.drawingNo ?? current.drawingNo },
+        'update',
+        changes,
+        user,
+      );
+      if (hist) await mgr.getRepository(ProcessInfoHistory).save(hist);
+    });
     return { id };
   }
 
@@ -600,7 +612,7 @@ export class ProcessInfoService {
     const qb = this.repo.createQueryBuilder('p');
     if (query.keyword) {
       qb.andWhere(
-        `(p.drawingNo LIKE :kw OR p.customerName LIKE :kw OR p.productName LIKE :kw OR ${orderCustomerCodeSql('p')} LIKE :kw)`,
+        `(p.drawingNo LIKE :kw OR p.customerName LIKE :kw OR p.productName LIKE :kw OR ${customerCodeSql('p')} LIKE :kw)`,
         { kw: `%${query.keyword}%` },
       );
     }
@@ -794,35 +806,37 @@ export class ProcessInfoService {
       } else seen.set(r.drawingNo, r._row);
     }
 
-    // 与库内判重
-    const existing = await this.repo.find();
-    const byDrawing = new Map(existing.map((p) => [p.drawingNo, p]));
-    if (codeColumn) {
-      const resolveCustomer = await this.customerDisplay.importResolver(rows.map((row) => row.customerName ?? ''));
-      for (const row of rows) {
-        try {
-          Object.assign(row, resolveCustomer(row.customerName ?? '', byDrawing.get(row.drawingNo ?? '')));
-        } catch (error) {
-          errors.push(`第 ${row._row} 行：${(error as Error).message}`);
-        }
-      }
-    }
-    for (const r of rows) {
-      if (!overwrite && r.drawingNo && byDrawing.has(r.drawingNo)) {
-        errors.push(`第 ${r._row} 行：生产图号「${r.drawingNo}」已存在（可开启「覆盖更新」）`);
-      }
-    }
-
-    if (errors.length) {
-      throw new BadRequestException({ message: '导入校验未通过，本次未导入任何数据', errors });
-    }
-
     // 整批落库（同一事务），并逐条写履历（新增 create / 覆盖更新 import）
     let created = 0;
     let updated = 0;
     await this.dataSource.transaction(async (mgr) => {
       const repo = mgr.getRepository(ProcessInfo);
       const histRepo = mgr.getRepository(ProcessInfoHistory);
+      const existing = await repo.find({
+        where: { drawingNo: In([...seen.keys()]) },
+        order: { id: 'ASC' },
+        lock: { mode: 'pessimistic_write' },
+      });
+      const byDrawing = new Map(existing.map((p) => [p.drawingNo, p]));
+      for (const row of rows) {
+        if (!overwrite && row.drawingNo && byDrawing.has(row.drawingNo)) {
+          errors.push(`第 ${row._row} 行：生产图号「${row.drawingNo}」已存在（可开启「覆盖更新」）`);
+        }
+      }
+      if (codeColumn) {
+        const resolveCustomer = await this.customerDisplay.importResolver(mgr, rows.map((row) => row.customerName ?? ''));
+        for (const row of rows) {
+          if (!row.customerName) continue;
+          try {
+            Object.assign(row, resolveCustomer(row.customerName, byDrawing.get(row.drawingNo ?? '')));
+          } catch (error) {
+            errors.push(`第 ${row._row} 行：${(error as Error).message}`);
+          }
+        }
+      }
+      if (errors.length) {
+        throw new BadRequestException({ message: '导入校验未通过，本次未导入任何数据', errors });
+      }
       for (const r of rows) {
         const { _row, ...dto } = r;
         const hit = byDrawing.get(dto.drawingNo as string);
@@ -833,6 +847,8 @@ export class ProcessInfoService {
             const v = (dto as any)[field];
             if (v !== undefined) (patch as any)[field] = v;
           }
+          if (dto.customerId !== undefined) patch.customerId = dto.customerId;
+          else if (dto.customerName !== undefined && dto.customerName !== hit.customerName) patch.customerId = null;
           const changes = buildDiff(hit, { ...hit, ...patch });
           await repo.update(hit.id, patch);
           const hist = this.buildHistoryRow(hit, 'import', changes, user);

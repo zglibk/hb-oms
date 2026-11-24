@@ -1,4 +1,4 @@
-import { CustomerDisplayService, orderCustomerCodeSql } from '../../common/services/customer-display.service';
+import { CustomerDisplayService, orderCustomerCodeSql, type CustomerReference } from '../../common/services/customer-display.service';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In, Repository } from 'typeorm';
@@ -11,6 +11,7 @@ import {
   ORDER_STATUS,
   SIDE_OPTIONS,
   STOCK_DIRECTION,
+  customerDisplayOf,
   formatDimensionView,
   hasSocket,
   isValidSide,
@@ -178,7 +179,10 @@ export class FinishedStockService {
   async findOne(id: number, user?: CurrentUserPayload) {
     const doc = await this.docRepo.findOne({ where: { id } });
     if (!doc) throw new NotFoundException('单据不存在');
-    const items = await this.itemRepo.find({ where: { docId: id }, order: { sort: 'ASC', id: 'ASC' } });
+    const rawItems = await this.itemRepo.find({ where: { docId: id }, order: { sort: 'ASC', id: 'ASC' } });
+    const items = doc.bizType === FINISHED_BIZ_TYPE.SALE_OUTBOUND
+      ? await this.customerDisplay.attachDeliveryCustomerNames(rawItems)
+      : rawItems;
     const itemSnapshots = await this.productSnapshot.load(
       null,
       items.map((it) => it.orderProductId),
@@ -254,34 +258,29 @@ export class FinishedStockService {
     );
     if (!raw.length) throw new BadRequestException('该单据没有明细，无法打印送货单');
 
-    // 一张送货单只能对应一个客户——抬头、地址、模板都是客户级的，混单印出来是错单。
-    // 按客户名称快照去重（手输客户没有 customer_id，用名称才判得准）
-    const recipients = raw.map((row) => ({ customerId: row.customer_id, customerName: row.customer_name }));
-    const customerNames = [...new Set(recipients.map((r) => String(r.customerName ?? '').trim()).filter(Boolean))];
-    if (customerNames.length > 1) {
-      const customer = await this.customerDisplay.formatter(recipients);
-      const labels = customer.hidden ? [...new Set(recipients.map(customer.label).filter(Boolean))] : customerNames;
+    // 历史订单可能以代码为名称快照，收货方以关联档案为准。
+    const recipients = await this.customerDisplay.deliveryRecipients(raw.map((row) => ({
+      orderNo: row.order_no,
+      orderProductId: Number(row.order_product_id),
+      customerId: row.customer_id,
+      customerName: row.customer_name,
+    })));
+    const conflict = await this.customerDisplay.describeDeliveryConflict(recipients);
+    if (conflict) {
       throw new BadRequestException(
-        `本单含 ${customerNames.length} 个客户的货（${labels.join('、')}），` +
+        `本单含 ${conflict.count} 个客户的货（${conflict.labels}），` +
           '一张送货单只能对应一个客户，请按客户分单出库后再打印',
       );
     }
 
-    // 客户资料：模板绑定、送货地址、电话都取主数据当前值（送货单是当下要送的货，
-    // 不像业务流水那样需要历史快照——地址改了就该按新地址送）
-    const customerIds = [...new Set(raw.map((r) => Number(r.customer_id)).filter((v) => v > 0))];
-    const customers: any[] = customerIds.length
-      ? await this.dataSource.query(
-          `SELECT id, customer_code, customer_name, contact_phone, delivery_address, delivery_template
-             FROM t_customer WHERE id IN (${customerIds.map(() => '?').join(',')})`,
-          customerIds,
-        )
-      : [];
-    const recipientDisplay = await this.customerDisplay.formatter(recipients, false, true);
-    const customerCodeLabels = [...new Set(recipients.map(recipientDisplay.label).filter(Boolean))];
-
-    // 同名多码时取第一条（客户名相同即同一收货方，抬头一致）
-    const customer = customers[0] ?? null;
+    // 同名多码时，地址、电话和模板取明细顺序中首个可识别的档案。
+    const firstRecipient = recipients.find((row) => row.customer) ?? recipients[0];
+    const customer = firstRecipient.customer;
+    const snapshotName = recipients[0].fields.customerName?.trim();
+    const customerName = !snapshotName || snapshotName === recipients[0].customer?.customerCode
+      ? firstRecipient.name
+      : snapshotName;
+    const customerCodeLabels = [...new Set(recipients.map((row) => customerDisplayOf(row.fields, true)).filter(Boolean))];
 
     // 送货单「表面处理」格取订单产品行的表面处理 + 颜色（订单产品已删时才回落明细快照），
     // 字典在服务端转中文并拼成「表面处理/颜色」，页面与 PDF 同值
@@ -311,10 +310,10 @@ export class FinishedStockService {
       remark: doc.remark ?? '',
       /** 制单 = 开这张出库单的人 */
       creatorName: doc.creatorName ?? '',
-      customerName: customerNames[0] ?? String(customer?.customer_name ?? ''),
-      customerCode: String(customer?.customer_code ?? ''),
+      customerName,
+      customerCode: customer?.customerCode ?? '',
       customerCodeLabels,
-      customerPhone: String(customer?.contact_phone ?? ''),
+      customerPhone: customer?.contactPhone ?? '',
       /**
        * 纸面「收货地址」（2026-09-25 调整，2026-09-26 标签由「送货地址」改名）：**优先取订单产品行的「交货地址」**——同一客户不同订单
        * 可能送不同地点，订单上的才是这一次的实际去处；订单没填才回落客户资料的送货地址。
@@ -322,9 +321,9 @@ export class FinishedStockService {
        */
       customerAddress:
         [...new Set(raw.map((r) => String(r.delivery_address ?? '').trim()).filter(Boolean))].join('；') ||
-        String(customer?.delivery_address ?? ''),
+        (customer?.deliveryAddress ?? ''),
       /** 客户绑定的模板编码；空串 = 前端取系统配置的全局默认 */
-      templateCode: String(customer?.delivery_template ?? '').trim(),
+      templateCode: customer?.deliveryTemplate?.trim() ?? '',
       salesman: joinDistinct(raw.map((r) => r.salesman)),
       merchandiser: joinDistinct(raw.map((r) => r.merchandiser)),
       rows,
@@ -577,7 +576,7 @@ export class FinishedStockService {
       this.loadOutboundMap(this.dataSource.manager, keys),
     ]);
 
-    return rows.map((r) => {
+    const options = rows.map((r) => {
       const pid = Number(r.productId);
       const socket = hasSocket(r.productType);
       const snap = snaps.get(pid);
@@ -642,6 +641,7 @@ export class FinishedStockService {
           : undefined,
       };
     });
+    return this.customerDisplay.attachDeliveryCustomerNames(options);
   }
 
   /**
@@ -1046,13 +1046,14 @@ export class FinishedStockService {
   async buildBalanceImportTemplate(): Promise<Buffer> {
     // 与期初录入页的「添加产品」选择器同源：期初只能挂「期初补录」订单
     const options = await this.findGroupOptions({ onlyOpening: true, limit: 500 });
+    const customer = await this.customerDisplay.formatter(options);
 
     const wb = createWorkbook();
     const ws = wb.addWorksheet('成品库存导入');
     ws.columns = [
       { header: '产品行ID*' },
       { header: '订单号' },
-      { header: '客户' },
+      { header: customer.hidden ? '客户代码' : '客户' },
       { header: '生产单号' },
       { header: '产品代码' },
       { header: '产品名称' },
@@ -1063,13 +1064,13 @@ export class FinishedStockService {
       { header: '批次' },
       { header: '备注' },
     ];
-    options.forEach((o: any) => {
+    options.forEach((o) => {
       // 含卡口的产品按左右分行——库存本就分边别记账
-      (o.sides ?? []).forEach((s: any) => {
+      o.sides.forEach((s) => {
         ws.addRow([
           o.orderProductId,
           o.orderNo || '',
-          o.customerName || '',
+          customer.label(o),
           o.productionNo || '',
           o.itemNo || '',
           o.productName || '',
@@ -1510,8 +1511,16 @@ export class FinishedStockService {
       this.assertDraft(doc, '确认');
       await this.ownership.assertCanModify('finished', doc, user, '确认');
 
-      const items = await mgr.getRepository(FinishedItem).find({ where: { docId: id } });
+      const itemRepo = mgr.getRepository(FinishedItem);
+      let items = await itemRepo.find({ where: { docId: id } });
       if (!items.length) throw new BadRequestException('单据没有明细，不能确认');
+
+      if (doc.bizType === FINISHED_BIZ_TYPE.SALE_OUTBOUND) {
+        // 确认前锁定订单再读取明细，覆盖草稿保存后订单客户被更正的情况。
+        await this.orderReferenceLock.lockByProductIds(mgr, items.map((item) => item.orderProductId));
+        items = await itemRepo.find({ where: { docId: id } });
+        await this.assertSingleDeliveryCustomer(mgr, items);
+      }
 
       await this.applyItemsToBalance(mgr, doc, items, user);
 
@@ -1833,6 +1842,16 @@ export class FinishedStockService {
 
   /* ==================== 内部：明细落库 ==================== */
 
+  private async assertSingleDeliveryCustomer(mgr: EntityManager, rows: readonly CustomerReference[]) {
+    const recipients = await this.customerDisplay.deliveryRecipients(rows, mgr);
+    const conflict = await this.customerDisplay.describeDeliveryConflict(recipients);
+    if (conflict) {
+      throw new BadRequestException(
+        `一张销售出库单只能选择同一客户的产品；当前包含 ${conflict.labels}`,
+      );
+    }
+  }
+
   private async writeItems(
     mgr: EntityManager,
     docId: number,
@@ -1843,22 +1862,9 @@ export class FinishedStockService {
     const snapshots = await this.productSnapshot.load(mgr, productIds);
 
     // 一张销售出库单就是一次实际送货、对应一张客户送货单；客户抬头、地址和
-    // 纸型都只能有一个。以订单快照为准，不能信任客户端传入的展示字段。
+    // 纸型都只能有一个。由服务端解析订单关联的收货方。
     if (bizType === FINISHED_BIZ_TYPE.SALE_OUTBOUND) {
-      const customerNames = new Set(
-        items
-          .map((it) => snapshots.get(it.orderProductId))
-          .filter((snap): snap is ProductSnapshot => Boolean(snap))
-          .map((snap) => String(snap.customerName ?? '').trim()),
-      );
-      if (customerNames.size > 1) {
-        const recipients = [...snapshots.values()];
-        const customer = await this.customerDisplay.formatter(recipients);
-        const labels = customer.hidden ? [...new Set(recipients.map(customer.label).filter(Boolean))] : [...customerNames];
-        throw new BadRequestException(
-          `一张销售出库单只能选择同一客户的产品；当前包含 ${labels.join('、')}`,
-        );
-      }
+      await this.assertSingleDeliveryCustomer(mgr, [...snapshots.values()]);
     }
 
     const seen = new Set<string>();

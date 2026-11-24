@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, Repository } from 'typeorm';
-import { CustomerDisplayService, orderCustomerCodeSql } from '../../common/services/customer-display.service';
+import { CustomerDisplayService, customerCodeSql } from '../../common/services/customer-display.service';
 import {
   DULL_STOCK_FLOW_TYPE,
   dullStockFlowDirection,
@@ -119,7 +119,7 @@ export class DullStockService {
     if (query.keyword) {
       qb.andWhere(
         `(d.itemNo LIKE :kw OR d.productName LIKE :kw OR d.productModel LIKE :kw OR d.materialThickness LIKE :kw
-          OR d.customerName LIKE :kw OR d.productionNo LIKE :kw OR ${orderCustomerCodeSql('d')} LIKE :kw)`,
+          OR d.customerName LIKE :kw OR d.productionNo LIKE :kw OR ${customerCodeSql('d')} LIKE :kw)`,
         { kw: `%${query.keyword}%` },
       );
     }
@@ -414,10 +414,13 @@ export class DullStockService {
 
   async create(dto: CreateDullStockDto, user: CurrentUserPayload) {
     const attrs = this.normalizeAttrs(dto);
-    const row = await this.repo.save(
-      this.repo.create({
+    return this.dataSource.transaction(async (mgr) => {
+      const repo = mgr.getRepository(DullStock);
+      const customer = await this.customerDisplay.customerSnapshot(mgr, dto);
+      const row = await repo.save(repo.create({
         ...attrs,
-        ...await this.customerSnapshot(dto),
+        customerId: customer.customerId,
+        customerName: customer.customerName ?? '',
         unit: dto.unit,
         filingDate: dto.filingDate,
         openingQty: dto.openingQty,
@@ -426,9 +429,9 @@ export class DullStockService {
         // 建档时还没有任何流水，结存即期初
         balanceQty: dto.openingQty,
         ...auditOnCreate(user),
-      }),
-    );
-    return { id: row.id, balanceQty: row.balanceQty };
+      }));
+      return { id: row.id, balanceQty: row.balanceQty };
+    });
   }
 
   /**
@@ -455,9 +458,11 @@ export class DullStockService {
         );
       }
 
+      const customer = await this.customerDisplay.customerSnapshot(mgr, dto, row);
       await mgr.getRepository(DullStock).update(id, {
         ...this.normalizeAttrs(dto),
-        ...await this.customerSnapshot(dto, row),
+        customerId: customer.customerId,
+        customerName: customer.customerName ?? '',
         unit: dto.unit,
         filingDate: dto.filingDate,
         openingQty: dto.openingQty,
@@ -898,22 +903,6 @@ export class DullStockService {
       side: (dto.side ?? '').trim(),
       remark: dto.remark?.trim() || null,
     };
-  }
-
-  /** 选择了客户档案时按ID取名称，旧档案日常编辑时保留名称快照。 */
-  private async customerSnapshot(dto: CreateDullStockDto, previous?: DullStock) {
-    const customerName = dto.customerName?.trim() ?? '';
-    if (dto.customerId === undefined && previous?.customerId && customerName === previous.customerName) {
-      return { customerId: previous.customerId, customerName };
-    }
-    if (!dto.customerId) return { customerId: null, customerName };
-    if (dto.customerId === previous?.customerId) {
-      return { customerId: previous.customerId, customerName: previous.customerName };
-    }
-    const reference = { customerId: dto.customerId };
-    const customer = (await this.customerDisplay.resolve([reference])).get(reference);
-    if (!customer) throw new BadRequestException('所选客户不存在，请重新选择');
-    return { customerId: customer.id, customerName: customer.customerName };
   }
 
   /** 取档案行并加行锁（改数路径统一走它，防并发累加丢失） */

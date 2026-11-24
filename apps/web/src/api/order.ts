@@ -102,6 +102,7 @@ export interface OrderItem {
   customerId: number | null;
   customerName: string;
   customerCode?: string | null;
+  legacyCustomerCode?: string | null;
   orderDate: string;
   salesman: string | null;
   merchandiser: string | null;
@@ -199,7 +200,6 @@ export interface OrderPayload {
   productionNo: string;
   customerId?: number;
   customerName: string;
-  customerCode?: string | null;
   orderDate: string;
   salesman?: string;
   merchandiser?: string;

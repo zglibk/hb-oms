@@ -250,7 +250,7 @@ export class OrderLedgerService {
       params.push(kw, kw, kw, kw, kw, kw, kw, kw, kw);
     }
     if (query.customerCode) {
-      where.push(`${orderCustomerCodeSql()} = ?`);
+      where.push(`BINARY ${orderCustomerCodeSql()} = BINARY ?`);
       params.push(query.customerCode);
     } else if (query.customerName) {
       where.push('o.customer_name = ?');

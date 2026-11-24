@@ -56,6 +56,7 @@ export interface PartGroupOption {
   orderNo: string | null;
   customerName: string | null;
   customerCode?: string | null;
+  legacyCustomerCode?: string | null;
   productionNo: string | null;
   itemNo: string | null;
   productName: string | null;
