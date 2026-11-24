@@ -152,6 +152,7 @@ const MIGRATIONS: string[] = [
   // 订单创建日期索引与存量管理员的试单清理权限
   'migration-business-cleanup.sql',
   'migration-customer-display.sql',
+  'migration-business-cleanup-links.sql',
 ];
 
 /**

@@ -58,6 +58,12 @@ const constantRoutes: RouteRecordRaw[] = [
     meta: { title: '入库单' },
   },
   {
+    path: '/system/config/cleanup-conflicts',
+    name: 'BusinessCleanupConflicts',
+    component: () => import('@/views/system/config/BusinessCleanupConflicts.vue'),
+    meta: { title: '试单清理冲突明细', permissions: ['config:cleanup'], activeMenu: '/system/config' },
+  },
+  {
     path: '/',
     name: 'Layout',
     component: () => import('@/layout/index.vue'),
@@ -201,6 +207,11 @@ router.beforeEach(async (to, _from, next) => {
 
   const needAll = to.meta.permissions;
   const needAny = to.meta.anyPermissions;
+  if (to.name === 'BusinessCleanupConflicts' && !userStore.canCleanupBusinessData()) {
+    ElMessage.warning('无访问权限');
+    next({ path: '/home', replace: true });
+    return;
+  }
   if (needAll?.length || needAny?.length) {
     const okAll = !needAll?.length || needAll.every((p) => userStore.hasPermission(p));
     const okAny = !needAny?.length || userStore.hasAnyPermission(needAny);

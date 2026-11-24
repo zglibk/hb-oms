@@ -532,9 +532,6 @@ import ScreenKeyTab from './ScreenKeyTab.vue';
 import DatabaseOpsTab from './DatabaseOpsTab.vue';
 import BusinessCleanupTab from './BusinessCleanupTab.vue';
 import {
-  ADMIN_ROLE_CODE,
-  SUPER_ADMIN_ROLE_CODE,
-  SUPER_ADMIN_USERNAME,
   AUTO_SCROLL_SPEED_DEFAULT,
   AUTO_SCROLL_SPEED_MAX,
   AUTO_SCROLL_SPEED_MIN,
@@ -545,11 +542,7 @@ const saving = ref(false);
 const route = useRoute();
 const router = useRouter();
 const userStore = useUserStore();
-const canCleanup = computed(() => {
-  const isSuperAdmin = userStore.userInfo?.username === SUPER_ADMIN_USERNAME &&
-    userStore.roles.includes(SUPER_ADMIN_ROLE_CODE);
-  return (isSuperAdmin || userStore.roles.includes(ADMIN_ROLE_CODE)) && userStore.hasPermission('config:cleanup');
-});
+const canCleanup = computed(() => userStore.canCleanupBusinessData());
 const validTabs = ['company', 'loginBg', 'fields', 'query', 'scroll', 'dataPerm', 'screen', 'databaseOps', 'danger'] as const;
 type TabName = (typeof validTabs)[number];
 const requestedTab = route.query.tab as TabName;

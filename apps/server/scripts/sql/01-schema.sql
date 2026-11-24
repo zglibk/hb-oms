@@ -347,6 +347,7 @@ CREATE TABLE IF NOT EXISTS t_order_part (
   qty           INT          NOT NULL COMMENT '需求数量（支）',
   remark        VARCHAR(255) NULL COMMENT '备注',
   sort          INT          NOT NULL DEFAULT 0 COMMENT '行序',
+  KEY idx_order (order_id),
   KEY idx_group (part_group_id),
   KEY idx_product (product_id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='订单部件行（四级结构第四级；按组类型+节数+卡口自动展开）';
@@ -512,6 +513,7 @@ CREATE TABLE IF NOT EXISTS t_outsource_part (
   updated_at          DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   KEY idx_order (order_id),
   KEY idx_part_group (order_part_group_id),
+  KEY idx_product (order_product_id),
   KEY idx_part_group_side (order_part_group_id, side),
   KEY idx_processor (processor_name),
   KEY idx_back_date (back_date)

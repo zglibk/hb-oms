@@ -58,7 +58,9 @@ export class OperationLogInterceptor implements NestInterceptor {
     };
 
     return next.handle().pipe(
-      tap(() => this.logWriter.write({ ...base, result: 1 })),
+      tap((response) => this.logWriter.write({
+        ...base, description: meta.successDescription?.(response) ?? base.description, result: 1,
+      })),
       catchError((err) => {
         this.logWriter.write({ ...base, result: 0 });
         return throwError(() => err);

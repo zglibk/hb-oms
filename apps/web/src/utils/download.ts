@@ -15,6 +15,16 @@ export async function downloadFile(
   fallbackName: string,
 ): Promise<void> {
   const resp: any = await request.get(url, { params, responseType: 'blob', __raw: true } as any);
+  saveResponseFile(resp, fallbackName);
+}
+
+/** 有短效凭证的下载用请求体传参，避免将凭证写入链接。 */
+export async function downloadPostedFile(url: string, data: unknown, fallbackName: string): Promise<void> {
+  const resp = await request.post(url, data, { responseType: 'blob', __raw: true, __silent: true } as any);
+  saveResponseFile(resp, fallbackName);
+}
+
+function saveResponseFile(resp: any, fallbackName: string): void {
   const blob: Blob = resp.data ?? resp;
   const disposition: string | undefined = resp.headers?.['content-disposition'];
 

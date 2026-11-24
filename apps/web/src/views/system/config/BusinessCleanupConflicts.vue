@@ -1,0 +1,144 @@
+<template>
+  <main class="cleanup-report">
+    <el-card shadow="never" v-loading="loading">
+      <template #header>
+        <div class="report-header">
+          <div>
+            <h1>试单清理冲突明细</h1>
+            <p v-if="query">订单创建日期 {{ query.dateFrom }} 至 {{ query.dateTo }}（北京时间）</p>
+          </div>
+          <div v-if="total && !error" class="report-export">
+            <el-select v-if="batchCount > 1" v-model="batch" aria-label="导出批次" :disabled="exporting">
+              <el-option v-for="number in batchCount" :key="number" :value="number" :label="batchLabel(number)" />
+            </el-select>
+            <el-button type="primary" :loading="exporting" :disabled="loading" @click="exportReport">下载 Excel</el-button>
+          </div>
+        </div>
+      </template>
+
+      <el-alert v-if="error" type="error" :closable="false" show-icon :title="error">
+        请回到原标签页重新预览。
+      </el-alert>
+      <template v-else-if="total">
+        <AppTable :data="rows" :page="page" :page-size="pageSize" aria-label="冲突明细清单">
+          <el-table-column label="类型" prop="category" min-width="112" show-overflow-tooltip />
+          <el-table-column label="保留订单号" prop="orderNo" min-width="137" show-overflow-tooltip />
+          <el-table-column label="单据号" prop="docNo" min-width="138" show-overflow-tooltip />
+          <el-table-column label="关联原单" prop="originDocNo" min-width="138" show-overflow-tooltip />
+          <el-table-column label="范围外订单号" prop="outsideOrderNo" min-width="137" show-overflow-tooltip />
+          <el-table-column label="原因" prop="reason" min-width="285" align="left" show-overflow-tooltip />
+        </AppTable>
+        <div :inert="loading">
+          <AppPagination v-model:page="page" v-model:size="pageSize" :total="total" @change="loadReport" />
+        </div>
+      </template>
+    </el-card>
+  </main>
+</template>
+
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue';
+import { useRoute } from 'vue-router';
+import {
+  BUSINESS_CLEANUP_MODE, EXPORT_ROW_LIMIT, type BusinessCleanupConflictRow,
+} from '@hb-oms/shared';
+import { downloadCleanupConflicts, getCleanupConflicts, type CleanupReportQuery } from '@/api/system';
+import { useExcelExport } from '@/composables/useExcelExport';
+
+const route = useRoute();
+const query = computed<CleanupReportQuery | null>(() => {
+  const { dateFrom, dateTo, mode } = route.query;
+  const reportToken = route.hash.slice(1);
+  if (typeof dateFrom !== 'string' || typeof dateTo !== 'string' || !reportToken ||
+      (mode !== BUSINESS_CLEANUP_MODE.STRICT && mode !== BUSINESS_CLEANUP_MODE.SKIP_CONFLICTS)) return null;
+  return { dateFrom, dateTo, mode, reportToken };
+});
+
+const rows = ref<BusinessCleanupConflictRow[]>([]);
+const total = ref(0);
+const page = ref(1);
+const pageSize = ref(20);
+const batch = ref(1);
+const batchCount = computed(() => Math.ceil(total.value / EXPORT_ROW_LIMIT));
+const loading = ref(false);
+const error = ref('');
+const { exporting, exportWithConfirm } = useExcelExport();
+
+function batchLabel(number: number) {
+  const first = (number - 1) * EXPORT_ROW_LIMIT + 1;
+  return `第 ${first}–${Math.min(number * EXPORT_ROW_LIMIT, total.value)} 条`;
+}
+
+async function loadReport() {
+  const params = query.value;
+  if (!params) {
+    error.value = '缺少冲突清单凭证';
+    return;
+  }
+  loading.value = true;
+  error.value = '';
+  try {
+    const result = await getCleanupConflicts({ ...params, page: page.value, pageSize: pageSize.value });
+    if (query.value !== params) return;
+    rows.value = result.list;
+    total.value = result.total;
+  } catch (err) {
+    if (query.value === params) error.value = err instanceof Error ? err.message : '冲突明细加载失败';
+  } finally {
+    if (query.value === params) loading.value = false;
+  }
+}
+
+function exportReport() {
+  const params = query.value;
+  const currentBatch = batch.value;
+  if (!params) return;
+  void exportWithConfirm({
+    name: '冲突明细',
+    getCount: async () => {
+      try {
+        const result = await getCleanupConflicts({ ...params, page: 1, pageSize: 1 });
+        return Math.max(0, Math.min(EXPORT_ROW_LIMIT, result.total - (currentBatch - 1) * EXPORT_ROW_LIMIT));
+      } catch (err) {
+        if (query.value === params) error.value = err instanceof Error ? err.message : '冲突明细预检失败';
+        throw err;
+      }
+    },
+    scopeText: (count) => `导出冲突清单${batchCount.value > 1 ? `第 ${currentBatch} 批` : ''}的 ${count} 条记录`,
+    run: () => downloadCleanupConflicts({ ...params, batch: currentBatch }),
+  });
+}
+
+watch(query, () => {
+  rows.value = [];
+  total.value = 0;
+  page.value = 1;
+  batch.value = 1;
+  loading.value = false;
+  void loadReport();
+}, { immediate: true });
+</script>
+
+<style scoped lang="scss">
+.cleanup-report {
+  min-height: 100dvh;
+  padding: clamp(12px, 3vw, 32px);
+  background: var(--el-bg-color-page);
+}
+
+.report-header, .report-export {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+
+.report-header {
+  justify-content: space-between;
+
+  h1 { margin: 0; font-size: 18px; }
+  p { margin: 6px 0 0; color: var(--el-text-color-secondary); font-size: 13px; }
+}
+
+.report-export :deep(.el-select) { width: 168px; }
+</style>

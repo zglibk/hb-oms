@@ -5,6 +5,7 @@ import {
   Delete,
   ForbiddenException,
   Get,
+  Header,
   Headers,
   Param,
   Post,
@@ -30,9 +31,12 @@ import {
 } from '../../common/decorators/current-user.decorator';
 import { Public } from '../../common/decorators/public.decorator';
 import { SkipTransform } from '../../common/decorators/skip-transform.decorator';
-import { ADMIN_ROLE_CODE, SUPER_ADMIN_ROLE_CODE, SUPER_ADMIN_USERNAME } from '@hb-oms/shared';
+import { ADMIN_ROLE_CODE, BUSINESS_CLEANUP_MODE, SUPER_ADMIN_ROLE_CODE, SUPER_ADMIN_USERNAME } from '@hb-oms/shared';
 import { BusinessCleanupService } from './business-cleanup.service';
-import { ExecuteBusinessCleanupDto, PreviewBusinessCleanupDto } from './dto/business-cleanup.dto';
+import {
+  ExecuteBusinessCleanupDto, ExportBusinessCleanupReportDto, PreviewBusinessCleanupDto, ReportBusinessCleanupDto,
+} from './dto/business-cleanup.dto';
+import { sendXlsx } from '../../common/utils/excel-response.util';
 import { DatabaseOpsService } from './database-ops.service';
 import {
   ApplyDatabaseOpsDto,
@@ -171,16 +175,48 @@ export class SystemConfigController {
   /** 预览订单创建日期范围内的试单与关联单据。 */
   @UseInterceptors(CustomerDisplayInterceptor)
   @Post('cleanup/preview')
+  @Header('Cache-Control', 'no-store')
   @RequirePermissions('config:cleanup')
   previewCleanup(@Body() dto: PreviewBusinessCleanupDto, @CurrentUser() user: CurrentUserPayload) {
     this.assertCleanupOperator(user);
     return this.businessCleanup.preview(dto, user.id);
   }
 
+  @Post('cleanup/conflicts')
+  @Header('Cache-Control', 'no-store')
+  @RequirePermissions('config:cleanup')
+  cleanupConflicts(@Body() dto: ReportBusinessCleanupDto, @CurrentUser() user: CurrentUserPayload) {
+    this.assertCleanupOperator(user);
+    return this.businessCleanup.report(dto, user.id);
+  }
+
+  @Post('cleanup/conflicts/export')
+  @SkipTransform()
+  @RequirePermissions('config:cleanup')
+  async exportCleanupConflicts(
+    @Body() dto: ExportBusinessCleanupReportDto, @CurrentUser() user: CurrentUserPayload, @Res() res: Response,
+  ) {
+    this.assertCleanupOperator(user);
+    res.setHeader('Cache-Control', 'no-store');
+    const { buffer, filename } = await this.businessCleanup.exportReport(dto, user.id);
+    sendXlsx(res, buffer, filename);
+  }
+
   /** 清理前核对同一账号预览过的日期范围及受影响记录。 */
   @Post('cleanup')
   @RequirePermissions('config:cleanup')
-  @OperationLog('系统管理', '清理业务测试数据', { redactBodyFields: ['confirm', 'previewToken'] })
+  @OperationLog('系统管理', '清理业务测试数据', {
+    redactBodyFields: ['confirm', 'previewToken'],
+    successDescription: (response) => {
+      type Result = Awaited<ReturnType<BusinessCleanupService['execute']>>;
+      const value = response as Result | { data: Result } | undefined;
+      const result = value && ('data' in value ? value.data : value);
+      if (!result?.counts) return undefined;
+      const { counts, skippedOrderCount, mode } = result;
+      const label = mode === BUSINESS_CLEANUP_MODE.SKIP_CONFLICTS ? '跳过冲突订单链' : '严格清理';
+      return `${label}，删除 ${counts.orders} 张订单，保留 ${skippedOrderCount} 张冲突订单`;
+    },
+  })
   cleanup(@Body() dto: ExecuteBusinessCleanupDto, @CurrentUser() user: CurrentUserPayload) {
     this.assertCleanupOperator(user);
     return this.businessCleanup.execute(dto, user.id);

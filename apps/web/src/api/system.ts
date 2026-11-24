@@ -1,4 +1,6 @@
 import request, { tokenStore } from '@/utils/request';
+import { downloadPostedFile } from '@/utils/download';
+import type { BusinessCleanupConflictRow, BusinessCleanupMode, BusinessCleanupOrderScope } from '@hb-oms/shared';
 
 // ===== 用户 =====
 export const getUserList = (params: any) =>
@@ -460,20 +462,48 @@ export interface CleanupPreview {
     customerName: string;
     createdAt: string;
   }>;
+  total: number;
+  page: number;
+  pageSize: number;
   counts: CleanupCounts;
-  conflicts: string[];
+  matchedOrderCount: number;
+  deletableOrderCount: number;
+  skippedOrderCount: number;
+  conflictCount: number;
+  unbounded: boolean;
   previewToken: string | null;
+  reportToken: string | null;
   expiresAt: number | null;
 }
 
 export const previewBusinessCleanup = (data: CleanupDateRange & {
   page: number;
   pageSize: number;
+  mode: BusinessCleanupMode;
+  orderScope: BusinessCleanupOrderScope;
   previewToken?: string;
+  reportToken?: string;
 }) => request.post<unknown, CleanupPreview>('/api/system/config/cleanup/preview', data, { __silent: true } as any);
 
-export const cleanupBusinessData = (data: CleanupDateRange & { previewToken: string; confirm: string }) =>
-  request.post<unknown, { counts: CleanupCounts }>('/api/system/config/cleanup', data, { __silent: true } as any);
+export interface CleanupResult {
+  counts: CleanupCounts;
+  skippedOrderCount: number;
+  mode: BusinessCleanupMode;
+}
+
+export const cleanupBusinessData = (data: CleanupDateRange & {
+  mode: BusinessCleanupMode; previewToken: string; confirm: string;
+}) => request.post<unknown, CleanupResult>('/api/system/config/cleanup', data, { __silent: true } as any);
+
+export type CleanupReportQuery = CleanupDateRange & { mode: BusinessCleanupMode; reportToken: string };
+
+export const getCleanupConflicts = (data: CleanupReportQuery & { page: number; pageSize: number }) =>
+  request.post<unknown, { list: BusinessCleanupConflictRow[]; total: number; page: number; pageSize: number }>(
+    '/api/system/config/cleanup/conflicts', data, { __silent: true } as any,
+  );
+
+export const downloadCleanupConflicts = (data: CleanupReportQuery & { batch: number }) =>
+  downloadPostedFile('/api/system/config/cleanup/conflicts/export', data, '试单清理冲突明细.xlsx');
 
 // ===== 数据库运维（仅内置超级管理员） =====
 export type DatabaseOpsAction = 'update-policy' | 'restart-guard' | 'watchdog' | 'local-bind';
