@@ -5,6 +5,7 @@ import {
   type AnnouncementItem,
 } from '@/api/announcement';
 import { tokenStore } from '@/utils/request';
+import { useFeatureStore } from '@/stores/feature';
 
 const POLL_MS = 60_000;
 const RECONNECT_MS = 3_000;
@@ -57,7 +58,7 @@ export const useAnnouncementStore = defineStore('announcement', {
       if (this.started) return;
       this.started = true;
       await this.refresh();
-      this.refreshTimer = setInterval(() => void this.refresh(), POLL_MS);
+      this.refreshTimer = setInterval(this.refreshOnlineState, POLL_MS);
       window.addEventListener('focus', this.onFocus);
       if ('BroadcastChannel' in window) {
         this.channel = new BroadcastChannel('hb_oms_announcement');
@@ -90,7 +91,12 @@ export const useAnnouncementStore = defineStore('announcement', {
     },
 
     onFocus() {
+      this.refreshOnlineState();
+    },
+
+    refreshOnlineState() {
       void this.refresh();
+      void useFeatureStore().load();
     },
 
     async connectStream() {
@@ -121,7 +127,9 @@ export const useAnnouncementStore = defineStore('announcement', {
           const frames = buffer.split(/\r?\n\r?\n/);
           buffer = frames.pop() || '';
           for (const frame of frames) {
-            if (/^event:\s*announcement/m.test(frame)) {
+            if (/^event:\s*(?:feature-flags|connected)\s*$/m.test(frame)) {
+              void useFeatureStore().load();
+            } else if (/^event:\s*announcement/m.test(frame)) {
               await this.refresh();
               this.channel?.postMessage({ type: 'refresh' });
             }

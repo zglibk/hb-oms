@@ -12,7 +12,7 @@ import {
 import { tokenStore } from '@/utils/request';
 import { clearDictCache } from '@/composables/useDict';
 import { useAnnouncementStore } from '@/stores/announcement';
-import { ADMIN_ROLE_CODE, SUPER_ADMIN_ROLE_CODE, SUPER_ADMIN_USERNAME } from '@hb-oms/shared';
+import { isSystemAdministrator } from '@hb-oms/shared';
 
 interface UserState {
   userInfo: UserInfo | null;
@@ -40,8 +40,7 @@ export const useUserStore = defineStore('user', {
 
   actions: {
     canCleanupBusinessData(): boolean {
-      const isSuperAdmin = this.userInfo?.username === SUPER_ADMIN_USERNAME && this.roles.includes(SUPER_ADMIN_ROLE_CODE);
-      return (isSuperAdmin || this.roles.includes(ADMIN_ROLE_CODE)) && this.hasPermission('config:cleanup');
+      return isSystemAdministrator(this.userInfo?.username, this.roles) && this.hasPermission('config:cleanup');
     },
 
     async login(params: LoginParams) {

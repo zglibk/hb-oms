@@ -25,6 +25,11 @@ export function isPrivilegedAdminRoleCode(roleCode: string | null | undefined): 
   return roleCode === ADMIN_ROLE_CODE || roleCode === SUPER_ADMIN_ROLE_CODE;
 }
 
+export function isSystemAdministrator(username: string | null | undefined, roles: readonly string[]): boolean {
+  return roles.includes(ADMIN_ROLE_CODE) ||
+    (isSuperAdminUsername(username) && roles.includes(SUPER_ADMIN_ROLE_CODE));
+}
+
 /**
  * 账号资料里的姓名口径：内置 admin 若仍使用旧占位名，统一显示为「超级管理员」；
  * 若已填写真实姓名则保留真实姓名。

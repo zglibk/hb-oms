@@ -1,11 +1,12 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { Injectable } from '@nestjs/common';
+import { ForbiddenException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { Repository } from 'typeorm';
 import {
   AUTO_SCROLL_SPEED_DEFAULT,
   DIMENSION_UNIT,
   INCH_TO_MM,
+  isSystemAdministrator,
   normalizeAutoScrollSpeed,
 } from '@hb-oms/shared';
 import { SystemConfig } from './entities/system-config.entity';
@@ -55,7 +56,8 @@ export class SystemConfigService {
         screenOutsourceScrollSpeed: AUTO_SCROLL_SPEED_DEFAULT,
         changelogScrollSpeed: AUTO_SCROLL_SPEED_DEFAULT,
       });
-      row = await this.repo.save(row);
+      await this.repo.createQueryBuilder().insert().values(row).orIgnore().execute();
+      row = await this.repo.findOneByOrFail({ id: 1 });
     }
     return this.normalizeUploadFields(row);
   }
@@ -203,14 +205,18 @@ export class SystemConfigService {
     dto: UpdateSystemConfigDto,
     user: CurrentUserPayload,
   ): Promise<SystemConfig> {
-    const row = await this.get();
+    if (dto.customerNameHidden !== undefined && !isSystemAdministrator(user.username, user.roleCodes)) {
+      throw new ForbiddenException('仅管理员和内置超级管理员可更改客户名称显示设置');
+    }
+    await this.get();
     const audit = auditOnUpdate(user);
-    Object.assign(row, this.normalizeUploadFields({ ...dto }), {
+    // 局部更新，避免另一项配置保存时把刚提交的客户显示设置写回旧值。
+    await this.repo.update(1, {
+      ...this.normalizeUploadFields({ ...dto }),
       updatedBy: audit.updaterId,
       updaterName: audit.updaterName,
     });
-    const saved = await this.repo.save(row);
-    return this.normalizeUploadFields(saved);
+    return this.get();
   }
 
   /**

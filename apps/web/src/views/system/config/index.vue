@@ -190,9 +190,15 @@
             </el-form-item>
 
             <el-form-item label="不显示客户名称">
-              <el-switch v-model="form.customerNameHidden" :active-value="1" :inactive-value="0" />
+              <el-switch
+                :model-value="featureStore.customerNameHidden"
+                :loading="savingCustomerName"
+                :disabled="!canChangeCustomerName || !featureStore.loaded || loading || saving"
+                aria-label="不显示客户名称"
+                @change="saveCustomerNameHidden"
+              />
               <div class="switch-hint switch-hint--block">
-                选中时，单客户栏显示客户代码，适用于后台、大屏、打印和导出。未选中时沿用当前显示。
+                仅管理员和内置超级管理员可修改。切换后自动保存，全系统生效。选中时，后台、大屏、打印和导出的单客户栏显示客户代码。
               </div>
             </el-form-item>
 
@@ -535,13 +541,18 @@ import {
   AUTO_SCROLL_SPEED_DEFAULT,
   AUTO_SCROLL_SPEED_MAX,
   AUTO_SCROLL_SPEED_MIN,
+  isSystemAdministrator,
 } from '@hb-oms/shared';
 
 const loading = ref(false);
 const saving = ref(false);
+const savingCustomerName = ref(false);
 const route = useRoute();
 const router = useRouter();
 const userStore = useUserStore();
+const canChangeCustomerName = computed(() =>
+  isSystemAdministrator(userStore.userInfo?.username, userStore.roles) && userStore.hasPermission('config:update'),
+);
 const canCleanup = computed(() => userStore.canCleanupBusinessData());
 const validTabs = ['company', 'loginBg', 'fields', 'query', 'scroll', 'dataPerm', 'screen', 'databaseOps', 'danger'] as const;
 type TabName = (typeof validTabs)[number];
@@ -571,7 +582,7 @@ function resetScrollSpeeds() {
 }
 
 /** 表单数据（与 SystemConfig 接口字段对齐） */
-const form = reactive<SystemConfig>({
+const form = reactive<Omit<SystemConfig, 'customerNameHidden'>>({
   logoUrl: null,
   faviconUrl: null,
   companyName: null,
@@ -586,7 +597,6 @@ const form = reactive<SystemConfig>({
   // 默认启用：接口回值前不该让页面先渲染成"已停用"
   colorFieldEnabled: 1,
   customerDrawingNoEnabled: 1,
-  customerNameHidden: 0,
   dullStockColorEnabled: 1,
   productRequirementEnabled: 1,
   // 默认恢复全量加载；需要控制数据量时可在“查询设置”中重新启用
@@ -645,7 +655,7 @@ const bgPreviewUrl = ref<string>('');
 async function load() {
   loading.value = true;
   try {
-    const cfg = await getSystemConfig();
+    const { customerNameHidden: _customerNameHidden, ...cfg } = await getSystemConfig();
     const normalizedCfg = {
       ...cfg,
       logoUrl: normalizeUploadUrl(cfg.logoUrl),
@@ -744,6 +754,21 @@ async function onSave() {
   }
 }
 
+async function saveCustomerNameHidden(value: string | number | boolean) {
+  if (typeof value !== 'boolean' || !canChangeCustomerName.value || savingCustomerName.value) return;
+  savingCustomerName.value = true;
+  try {
+    const config = await updateSystemConfig({ customerNameHidden: value ? 1 : 0 });
+    featureStore.setCustomerNameHidden(config.customerNameHidden === 1);
+    ElMessage.success('客户名称显示设置已保存');
+    void featureStore.load();
+  } catch (err) {
+    ElMessage.error(err instanceof Error ? err.message : '客户名称显示设置保存失败');
+  } finally {
+    savingCustomerName.value = false;
+  }
+}
+
 onMounted(() => {
   void load();
 });
@@ -751,7 +776,8 @@ onMounted(() => {
 let configActivated = false;
 onActivated(() => {
   if (!configActivated) { configActivated = true; return; }
-  load();
+  void load();
+  void featureStore.load();
 });
 </script>
 

@@ -36,9 +36,11 @@ export class AnnouncementStreamService implements OnModuleDestroy {
   }
 
   broadcast(reason: string): void {
-    for (const bucket of this.clients.values()) {
-      for (const client of bucket) this.send(client, 'announcement', { reason, at: Date.now() });
-    }
+    this.broadcastEvent('announcement', { reason, at: Date.now() });
+  }
+
+  broadcastFeatureFlags(): void {
+    this.broadcastEvent('feature-flags', { at: Date.now() });
   }
 
   notifyUser(userId: number, reason: string): void {
@@ -53,6 +55,12 @@ export class AnnouncementStreamService implements OnModuleDestroy {
         client.response.end();
         this.remove(userId, client);
       }
+    }
+  }
+
+  private broadcastEvent(event: string, data: unknown): void {
+    for (const bucket of this.clients.values()) {
+      for (const client of bucket) this.send(client, event, data);
     }
   }
 

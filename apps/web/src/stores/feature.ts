@@ -48,6 +48,8 @@ const DEFAULTS: FeatureFlags = {
 type FeatureState = FeatureFlags & {
   /** 是否已从服务端拉到过真实值（缓存值不算） */
   loaded: boolean;
+  /** 丢弃晚到的旧请求，避免覆盖刚保存的设置。 */
+  loadVersion: number;
 };
 
 const FLAG_KEYS = Object.keys(DEFAULTS) as Array<keyof FeatureFlags>;
@@ -72,29 +74,39 @@ function readCache(): FeatureFlags {
 }
 
 export const useFeatureStore = defineStore('feature', {
-  state: (): FeatureState => ({ ...readCache(), loaded: false }),
+  state: (): FeatureState => ({ ...readCache(), loaded: false, loadVersion: 0 }),
 
   actions: {
     /** 拉取开关（进入后台布局时调用一次；管理员保存配置后再调一次立即生效） */
     async load() {
+      const version = ++this.loadVersion;
       try {
         const flags = await getFeatureFlags();
+        if (version !== this.loadVersion) return;
         for (const k of FLAG_KEYS) {
           // 后端漏回某个键时保留当前值，不要静默变成 undefined；
           // 类型按 DEFAULTS 同键判断（本对象已含数字与字符串项）
           if (typeof flags?.[k] === typeof DEFAULTS[k]) (this as any)[k] = flags[k];
         }
         this.loaded = true;
-        try {
-          const snapshot: Partial<FeatureFlags> = {};
-          // 键的类型不再统一（布尔 + 数字 + 字符串），逐键赋值时 TS 收窄不了，故断言
-          for (const k of FLAG_KEYS) (snapshot as any)[k] = this[k];
-          localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
-        } catch {
-          // 忽略写入失败（无痕模式等），下次进页面重新拉即可
-        }
+        this.cache();
       } catch {
         // 接口失败保留上次缓存值：一次网络抖动不该把字段整片藏起来
+      }
+    },
+
+    setCustomerNameHidden(hidden: boolean) {
+      this.loadVersion += 1;
+      this.customerNameHidden = hidden;
+      this.cache();
+    },
+
+    cache() {
+      try {
+        const snapshot = Object.fromEntries(FLAG_KEYS.map((key) => [key, this[key]]));
+        localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
+      } catch {
+        // 无法写入缓存时，下次仍从服务端恢复。
       }
     },
   },

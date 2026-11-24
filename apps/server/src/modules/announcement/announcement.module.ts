@@ -12,5 +12,6 @@ import { AnnouncementReply } from './entities/announcement-reply.entity';
   imports: [TypeOrmModule.forFeature([Announcement, AnnouncementRecipient, AnnouncementReply, User])],
   controllers: [AnnouncementController],
   providers: [AnnouncementService, AnnouncementStreamService],
+  exports: [AnnouncementStreamService],
 })
 export class AnnouncementModule {}

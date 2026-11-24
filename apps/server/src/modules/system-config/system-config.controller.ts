@@ -22,6 +22,7 @@ import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { diskStorage } from 'multer';
 import { SystemConfigService } from './system-config.service';
+import { AnnouncementStreamService } from '../announcement/announcement-stream.service';
 import { UpdateSystemConfigDto } from './dto/update-system-config.dto';
 import { RequirePermissions } from '../../common/decorators/permissions.decorator';
 import { OperationLog } from '../../common/decorators/operation-log.decorator';
@@ -74,6 +75,7 @@ export class SystemConfigController {
     private readonly databaseRestore: DatabaseRestoreService,
     private readonly databaseUpgrade: DatabaseUpgradeService,
     private readonly businessCleanup: BusinessCleanupService,
+    private readonly stream: AnnouncementStreamService,
   ) {}
 
   private assertSuperAdmin(user: CurrentUserPayload): void {
@@ -96,11 +98,13 @@ export class SystemConfigController {
   @Put()
   @RequirePermissions('config:update')
   @OperationLog('系统管理', '更新系统配置')
-  update(
+  async update(
     @Body() dto: UpdateSystemConfigDto,
     @CurrentUser() user: CurrentUserPayload,
   ) {
-    return this.service.update(dto, user);
+    const config = await this.service.update(dto, user);
+    if (dto.customerNameHidden !== undefined) this.stream.broadcastFeatureFlags();
+    return config;
   }
 
   /** 数据大屏免登录访问码：是否已开启（不回摘要） */

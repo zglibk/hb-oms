@@ -424,7 +424,7 @@ export const getSystemConfig = () =>
   request.get<any, SystemConfig>('/api/system/config');
 /** 有权限的管理员或超级管理员更新配置 */
 export const updateSystemConfig = (data: Partial<SystemConfig>) =>
-  request.put('/api/system/config', data);
+  request.put<unknown, SystemConfig>('/api/system/config', data, { __silent: true } as any);
 /** 公开接口（登录页免登读取） */
 export const getPublicSystemConfig = () =>
   request.get<any, PublicSystemConfig>('/api/system/config/public');
