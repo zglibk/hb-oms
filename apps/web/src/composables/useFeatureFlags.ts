@@ -14,6 +14,7 @@ import { useFeatureStore } from '@/stores/feature';
 export function useFeatureFlags(): {
   colorEnabled: ComputedRef<boolean>;
   customerDrawingNoEnabled: ComputedRef<boolean>;
+  customerNameHidden: ComputedRef<boolean>;
   dullStockColorEnabled: ComputedRef<boolean>;
   productRequirementEnabled: ComputedRef<boolean>;
   defaultDateFilterEnabled: ComputedRef<boolean>;
@@ -32,6 +33,7 @@ export function useFeatureFlags(): {
     colorEnabled: computed(() => store.colorFieldEnabled),
     /** 「客户图号」字段是否启用（客户来图图号，非部件组的生产图号） */
     customerDrawingNoEnabled: computed(() => store.customerDrawingNoEnabled),
+    customerNameHidden: computed(() => store.customerNameHidden),
     /**
      * 呆滞品管理页的「颜色」是否启用。
      * **独立于 colorEnabled**，呆滞品页只认这一个，不要再与全局颜色开关相与。

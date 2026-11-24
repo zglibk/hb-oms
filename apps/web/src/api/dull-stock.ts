@@ -14,6 +14,8 @@ export interface DullStockRow {
   itemNo: string;
   productName: string;
   customerName: string;
+  customerId?: number | null;
+  customerCode?: string | null;
   productionNo: string;
   productModel: string;
   productType: string;
@@ -99,6 +101,7 @@ export interface DullStockPayload {
   itemNo: string;
   productName?: string;
   customerName?: string;
+  customerId?: number | null;
   productionNo?: string;
   productModel?: string;
   productType?: string;

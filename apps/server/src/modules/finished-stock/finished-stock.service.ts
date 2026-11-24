@@ -1,3 +1,4 @@
+import { CustomerDisplayService, orderCustomerCodeSql } from '../../common/services/customer-display.service';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In, Repository } from 'typeorm';
@@ -97,6 +98,7 @@ export interface StockGroupFilterOptions {
 @Injectable()
 export class FinishedStockService {
   constructor(
+    private readonly customerDisplay: CustomerDisplayService,
     @InjectRepository(FinishedDoc) private readonly docRepo: Repository<FinishedDoc>,
     @InjectRepository(FinishedItem) private readonly itemRepo: Repository<FinishedItem>,
     @InjectRepository(FinishedBalance) private readonly balanceRepo: Repository<FinishedBalance>,
@@ -127,10 +129,10 @@ export class FinishedStockService {
     if (query.keyword) {
       qb.andWhere(
         `(d.docNo LIKE :kw
-          OR d.id IN (SELECT i.doc_id FROM t_finished_item i
+          OR d.id IN (SELECT i.doc_id FROM t_finished_item i LEFT JOIN t_order o ON o.id = i.order_id
                        WHERE i.order_no LIKE :kw OR i.customer_name LIKE :kw
                           OR i.production_no LIKE :kw OR i.item_no LIKE :kw
-                          OR i.product_name LIKE :kw OR i.product_model LIKE :kw))`,
+                          OR i.product_name LIKE :kw OR i.product_model LIKE :kw OR ${orderCustomerCodeSql()} LIKE :kw))`,
         { kw: `%${query.keyword}%` },
       );
     }
@@ -254,10 +256,13 @@ export class FinishedStockService {
 
     // 一张送货单只能对应一个客户——抬头、地址、模板都是客户级的，混单印出来是错单。
     // 按客户名称快照去重（手输客户没有 customer_id，用名称才判得准）
-    const customerNames = [...new Set(raw.map((r) => String(r.customer_name ?? '').trim()).filter(Boolean))];
+    const recipients = raw.map((row) => ({ customerId: row.customer_id, customerName: row.customer_name }));
+    const customerNames = [...new Set(recipients.map((r) => String(r.customerName ?? '').trim()).filter(Boolean))];
     if (customerNames.length > 1) {
+      const customer = await this.customerDisplay.formatter(recipients);
+      const labels = customer.hidden ? [...new Set(recipients.map(customer.label).filter(Boolean))] : customerNames;
       throw new BadRequestException(
-        `本单含 ${customerNames.length} 个客户的货（${customerNames.join('、')}），` +
+        `本单含 ${customerNames.length} 个客户的货（${labels.join('、')}），` +
           '一张送货单只能对应一个客户，请按客户分单出库后再打印',
       );
     }
@@ -272,6 +277,9 @@ export class FinishedStockService {
           customerIds,
         )
       : [];
+    const recipientDisplay = await this.customerDisplay.formatter(recipients, false, true);
+    const customerCodeLabels = [...new Set(recipients.map(recipientDisplay.label).filter(Boolean))];
+
     // 同名多码时取第一条（客户名相同即同一收货方，抬头一致）
     const customer = customers[0] ?? null;
 
@@ -305,6 +313,7 @@ export class FinishedStockService {
       creatorName: doc.creatorName ?? '',
       customerName: customerNames[0] ?? String(customer?.customer_name ?? ''),
       customerCode: String(customer?.customer_code ?? ''),
+      customerCodeLabels,
       customerPhone: String(customer?.contact_phone ?? ''),
       /**
        * 纸面「收货地址」（2026-09-25 调整，2026-09-26 标签由「送货地址」改名）：**优先取订单产品行的「交货地址」**——同一客户不同订单
@@ -474,9 +483,9 @@ export class FinishedStockService {
     }
     if (query.keyword) {
       where.push(`(b.item_no LIKE ? OR b.product_name LIKE ? OR b.product_model LIKE ?
-                   OR o.order_no LIKE ? OR o.customer_name LIKE ? OR o.production_no LIKE ?)`);
+                   OR o.order_no LIKE ? OR o.customer_name LIKE ? OR o.production_no LIKE ? OR ${orderCustomerCodeSql()} LIKE ?)`);
       const kw = `%${query.keyword}%`;
-      params.push(kw, kw, kw, kw, kw, kw);
+      params.push(kw, kw, kw, kw, kw, kw, kw);
     }
 
     const fromSql = `
@@ -895,6 +904,8 @@ export class FinishedStockService {
     const optionLabel = (opts: Array<{ label: string; value: any }>, v: any): string =>
       opts.find((o) => o.value === v)?.label ?? String(v ?? '');
 
+    const customer = await this.customerDisplay.formatter(rows.map((row) => row.item));
+    const customerHeader = customer.hidden ? '客户代码' : '客户';
     type Row = (typeof rows)[number];
     const dimHeader = dimensionViewUnit === DIMENSION_UNIT.INCH ? '规格(寸)' : '规格(mm)';
     const columns: Array<{ header: string; pick: (r: Row) => string | number; center?: boolean }> = [
@@ -905,7 +916,7 @@ export class FinishedStockService {
       { header: '状态', pick: (r) => optionLabel(FINISHED_DOC_STATUS_OPTIONS, r.doc.status), center: true },
       { header: '车间', pick: (r) => label('assembly_workshop', r.doc.workTeam), center: true },
       { header: '订单号', pick: (r) => r.item.orderNo || '' },
-      { header: '客户', pick: (r) => r.item.customerName || '' },
+      { header: customerHeader, pick: (r) => customer.label(r.item) },
       { header: '生产单号', pick: (r) => r.item.productionNo || '' },
       { header: '产品代码', pick: (r) => sanitizeItemCode(r.item.itemNo), center: true },
       { header: '产品名称', pick: (r) => r.item.productName || '' },
@@ -980,6 +991,8 @@ export class FinishedStockService {
     const { colorFieldEnabled } = await this.systemConfig.getFeatureFlags();
     const label = dictLabeler(await loadDictLabels(this.dataSource, ['surface_type']));
 
+    const customer = await this.customerDisplay.formatter(all.list);
+    const customerHeader = customer.hidden ? '客户代码' : '客户';
     type Row = (typeof all.list)[number];
     // 列序对齐页面，便于与屏幕上的表并排核对
     const columns: Array<{ header: string; pick: (r: Row) => string | number; center?: boolean }> = [
@@ -994,7 +1007,7 @@ export class FinishedStockService {
       { header: '边别', pick: (r) => sideLabel(r.side), center: true },
       { header: '订单号', pick: (r) => r.orderNo || '' },
       { header: '生产单号', pick: (r) => r.productionNo || '' },
-      { header: '客户', pick: (r) => r.customerName || '' },
+      { header: customerHeader, pick: (r) => customer.label(r) },
       { header: '批次', pick: (r) => r.batchNo || '', center: true },
       { header: '结存(支)', pick: (r) => r.quantity, center: true },
     ];
@@ -1839,8 +1852,11 @@ export class FinishedStockService {
           .map((snap) => String(snap.customerName ?? '').trim()),
       );
       if (customerNames.size > 1) {
+        const recipients = [...snapshots.values()];
+        const customer = await this.customerDisplay.formatter(recipients);
+        const labels = customer.hidden ? [...new Set(recipients.map(customer.label).filter(Boolean))] : [...customerNames];
         throw new BadRequestException(
-          `一张销售出库单只能选择同一客户的产品；当前包含 ${[...customerNames].join('、')}`,
+          `一张销售出库单只能选择同一客户的产品；当前包含 ${labels.join('、')}`,
         );
       }
     }

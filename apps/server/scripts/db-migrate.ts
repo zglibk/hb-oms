@@ -151,6 +151,7 @@ const MIGRATIONS: string[] = [
   'migration-order-product-side.sql',
   // 订单创建日期索引与存量管理员的试单清理权限
   'migration-business-cleanup.sql',
+  'migration-customer-display.sql',
 ];
 
 /**
@@ -290,6 +291,7 @@ const expectedColumns = [
   't_dull_stock.outbound_qty',
   't_dull_stock.balance_qty',
   't_dull_stock.customer_name',
+  't_dull_stock.customer_id',
   't_dull_stock.production_no',
   't_dull_stock.product_name',
   't_dull_stock.material_thickness',
@@ -315,6 +317,7 @@ const expectedColumns = [
   // 业务字段开关
   't_system_config.color_field_enabled',
   't_system_config.customer_drawing_no_enabled',
+  't_system_config.customer_name_hidden',
   // 呆滞品颜色（独立于全局颜色开关）
   't_system_config.dull_stock_color_enabled',
   't_system_config.product_requirement_enabled',

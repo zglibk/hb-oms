@@ -1,8 +1,10 @@
-import { Controller, Get, Query } from '@nestjs/common';
+import { CustomerDisplayInterceptor } from '../../common/interceptors/customer-display.interceptor';
+import { Controller, Get, Query, UseInterceptors } from '@nestjs/common';
 import { DashboardService } from './dashboard.service';
 import { RequirePermissions } from '../../common/decorators/permissions.decorator';
 import { QueryDeliveryRiskDto } from './dto/query-delivery-risk.dto';
 
+@UseInterceptors(CustomerDisplayInterceptor)
 @Controller('dashboard')
 export class DashboardController {
   constructor(private readonly service: DashboardService) {}

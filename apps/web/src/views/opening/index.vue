@@ -35,7 +35,9 @@
           <el-table :data="groupRows" border stripe size="small" empty-text="请点击「添加产品」选择要录期初的产品">
             <el-table-column type="index" label="#" width="46" align="center" />
             <el-table-column label="订单号" prop="orderNo" width="120" show-overflow-tooltip />
-            <el-table-column label="客户" prop="customerName" width="90" show-overflow-tooltip />
+            <el-table-column :label="customerNameHidden ? '客户代码' : '客户'" prop="customerName" width="90" show-overflow-tooltip>
+              <template #default="{ row }">{{ displayCustomer(row) || '—' }}</template>
+            </el-table-column>
             <el-table-column label="生产单号" prop="productionNo" width="105" show-overflow-tooltip />
             <el-table-column label="产品代码" width="90" show-overflow-tooltip>
               <template #default="{ row }">{{ sanitizeItemCode(row.itemNo) || '—' }}</template>
@@ -168,7 +170,9 @@
         @selection-change="(v: any[]) => (picked = v)">
         <el-table-column type="selection" width="42" :selectable="isSelectable" />
         <el-table-column label="订单号" prop="orderNo" width="120" show-overflow-tooltip />
-        <el-table-column label="客户" prop="customerName" width="90" show-overflow-tooltip />
+        <el-table-column :label="customerNameHidden ? '客户代码' : '客户'" prop="customerName" width="90" show-overflow-tooltip>
+          <template #default="{ row }">{{ displayCustomer(row) || '—' }}</template>
+        </el-table-column>
         <el-table-column label="生产单号" prop="productionNo" width="105" show-overflow-tooltip />
         <el-table-column label="产品代码" width="90" show-overflow-tooltip>
           <template #default="{ row }">{{ sanitizeItemCode(row.itemNo) || '—' }}</template>
@@ -198,6 +202,7 @@
 </template>
 
 <script setup lang="ts">
+import { useCustomerDisplay } from '@/composables/useCustomerDisplay';
 import { computed, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { Plus, Delete, Search, InfoFilled } from '@element-plus/icons-vue';
@@ -218,6 +223,8 @@ import { businessToday } from '@/utils/date';
 import { newCreateRequestId } from '@/utils/idempotency';
 import { useDefaultDateRange } from '@/composables/useDefaultDateRange';
 
+const { displayCustomer, customerNameHidden } = useCustomerDisplay();
+
 const tab = ref('group');
 const saving = ref(false);
 let finishedCreateRequestId = newCreateRequestId();
@@ -230,6 +237,7 @@ interface GroupRow {
   side: string;
   orderNo: string | null;
   customerName: string | null;
+  customerCode?: string | null;
   productionNo: string | null;
   itemNo: string | null;
   productName: string | null;
@@ -280,6 +288,7 @@ async function loadOptions() {
         side: s.side,
         orderNo: o.orderNo,
         customerName: o.customerName,
+        customerCode: o.customerCode,
         productionNo: o.productionNo,
         itemNo: o.itemNo,
         productName: o.productName,

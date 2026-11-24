@@ -1,4 +1,5 @@
-import { Body, Controller, Delete, Get, Param, ParseIntPipe, Post, Put, Query, Res } from '@nestjs/common';
+import { CustomerDisplayInterceptor } from '../../common/interceptors/customer-display.interceptor';
+import { Body, Controller, Delete, Get, Param, ParseIntPipe, Post, Put, Query, Res, UseInterceptors } from '@nestjs/common';
 import type { Response } from 'express';
 import { AssemblyService } from './assembly.service';
 import { SkipTransform } from '../../common/decorators/skip-transform.decorator';
@@ -18,6 +19,7 @@ import { OperationLog } from '../../common/decorators/operation-log.decorator';
 import { CurrentUser, CurrentUserPayload } from '../../common/decorators/current-user.decorator';
 
 /** 读权限口径（§二）：只读接口用菜单权限点 `assembly`；可入库量另放行成品出入库页 */
+@UseInterceptors(CustomerDisplayInterceptor)
 @Controller('assembly')
 export class AssemblyController {
   constructor(private readonly service: AssemblyService) {}

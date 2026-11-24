@@ -247,7 +247,7 @@
       <div class="picker-tip">
         <template v-if="isInbound">「可入库量」= 已完成装配 − 已入库，为 0 说明装配还没录</template>
         <template v-else>请只勾选本次实际发货的产品；加入明细后必须逐行填写“本次发货数”，不会自动按当前结存带出。</template>
-        <span v-if="isSaleOutbound && selectedCustomerName" class="picker-customer-tip">本单已选择客户：{{ selectedCustomerName }}；只能继续选择该客户产品。</span>
+        <span v-if="isSaleOutbound && selectedCustomerLabel" class="picker-customer-tip">本单已选择客户：{{ selectedCustomerLabel }}；只能继续选择该客户产品。</span>
       </div>
       <el-table ref="pickerTableRef" :data="pickerPageRows" :row-key="pickerRowKey" v-loading="pickerLoading"
         element-loading-text="正在加载全部订单产品..." border stripe size="small"
@@ -256,7 +256,9 @@
         <el-table-column type="selection" width="40" :selectable="isSelectable" reserve-selection />
         <el-table-column type="index" label="序号" width="46" align="center" :index="pickerRowIndex" />
         <el-table-column label="订单号" prop="orderNo" width="116" show-overflow-tooltip />
-        <el-table-column label="客户" prop="customerName" width="88" show-overflow-tooltip />
+        <el-table-column :label="customerNameHidden ? '客户代码' : '客户'" prop="customerName" width="88" show-overflow-tooltip>
+          <template #default="{ row }">{{ displayCustomer(row) || '—' }}</template>
+        </el-table-column>
         <el-table-column label="生产单号" prop="productionNo" width="92" show-overflow-tooltip />
         <el-table-column label="产品代码" width="90" show-overflow-tooltip>
           <template #default="{ row }">{{ sanitizeItemCode(row.itemNo) || '—' }}</template>
@@ -321,6 +323,7 @@
 </template>
 
 <script setup lang="ts">
+import { useCustomerDisplay } from '@/composables/useCustomerDisplay';
 import { computed, nextTick, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus';
@@ -353,6 +356,8 @@ import { businessToday, disableFutureBusinessDate } from '@/utils/date';
 import { newCreateRequestId } from '@/utils/idempotency';
 import { useDefaultDateRange } from '@/composables/useDefaultDateRange';
 
+const { displayCustomer, customerNameHidden } = useCustomerDisplay();
+
 const route = useRoute();
 const router = useRouter();
 const { defaultDeliveryDateRange } = useDefaultDateRange();
@@ -368,6 +373,7 @@ interface ItemRow {
   side: string;
   orderNo: string | null;
   customerName: string | null;
+  customerCode?: string | null;
   productionNo: string | null;
   itemNo: string | null;
   productName: string | null;
@@ -455,6 +461,9 @@ const overOrderRows = computed(() =>
 const selectedCustomerName = computed(() =>
   isSaleOutbound.value ? String(form.items[0]?.customerName ?? '').trim() : '',
 );
+const selectedCustomerLabel = computed(() =>
+  form.items[0] ? displayCustomer(form.items[0]) : '',
+);
 
 /** 销售出库填数时把最需要核对的待发量、结存和异常状态紧贴输入框展示。 */
 function shipmentQtyReferenceText(row: ItemRow) {
@@ -490,6 +499,7 @@ async function init() {
       side: it.side,
       orderNo: it.orderNo,
       customerName: it.customerName,
+        customerCode: it.customerCode,
       productionNo: it.productionNo,
       itemNo: it.itemNo,
       productName: it.productName,
@@ -588,7 +598,7 @@ const pickerSourceRows = ref<PickerRow[]>([]);
 const pickerFilterOptions = computed(() => {
   const all = pickerSourceRows.value;
   const customerRows = all.filter((row) =>
-    pickerTextEquals(row.customerName, pickerQuery.customerName),
+    pickerTextEquals(displayCustomer(row), pickerQuery.customerName),
   );
   const nameRows = customerRows.filter((row) =>
     pickerTextEquals(row.productName, pickerQuery.productName),
@@ -600,7 +610,7 @@ const pickerFilterOptions = computed(() => {
     pickerTextEquals(row.surfaceType, pickerQuery.surfaceType),
   );
   return {
-    customerNames: distinctPickerValues(all, (row) => row.customerName),
+    customerNames: distinctPickerValues(all, displayCustomer),
     productNames: distinctPickerValues(customerRows, (row) => row.productName),
     productTypes: distinctProductTypes(nameRows),
     surfaceTypes: distinctPickerValues(productTypeRows, (row) => row.surfaceType),
@@ -624,14 +634,19 @@ const productNameSelectOptions = computed(() =>
 );
 const pickerRows = computed(() => pickerSourceRows.value.filter((row) => (
   pickerTextIncludes(row.orderNo, appliedPickerQuery.orderNo)
-  && pickerTextEquals(row.customerName, appliedPickerQuery.customerName)
+  && pickerTextEquals(displayCustomer(row), appliedPickerQuery.customerName)
   && pickerTextIncludes(row.productionNo, appliedPickerQuery.productionNo)
   && pickerTextEquals(row.productName, appliedPickerQuery.productName)
   && pickerProductTypeIncludes(row.productType, appliedPickerQuery.productType)
   && pickerTextEquals(row.surfaceType, appliedPickerQuery.surfaceType)
   && (!colorEnabled.value || pickerTextEquals(row.color, appliedPickerQuery.color))
-  && pickerTextIncludes(row.searchText, appliedPickerQuery.keyword)
+  && (pickerTextIncludes(row.searchText, appliedPickerQuery.keyword)
+    || pickerTextIncludes(row.customerCode, appliedPickerQuery.keyword))
 )));
+watch(customerNameHidden, () => {
+  pickerQuery.customerName = '';
+  appliedPickerQuery.customerName = '';
+});
 const pickerPage = ref(1);
 const pickerPageSize = ref(50);
 const pickerPageRows = computed(() => {
@@ -753,6 +768,7 @@ async function initializePicker() {
         side: s.side,
         orderNo: o.orderNo,
         customerName: o.customerName,
+        customerCode: o.customerCode,
         productionNo: o.productionNo,
         itemNo: o.itemNo,
         productModel: o.productModel,
@@ -828,7 +844,7 @@ function confirmPick() {
       && selectedCustomerName.value
       && String(o.customerName ?? '').trim() !== selectedCustomerName.value
     ) {
-      ElMessage.warning(`一张销售出库单只能选择客户「${selectedCustomerName.value}」的产品`);
+      ElMessage.warning(`一张销售出库单只能选择客户「${selectedCustomerLabel.value}」的产品`);
       return;
     }
     form.items.push({
@@ -836,6 +852,7 @@ function confirmPick() {
       side: o.side,
       orderNo: o.orderNo,
       customerName: o.customerName,
+        customerCode: o.customerCode,
       productionNo: o.productionNo,
       itemNo: o.itemNo,
       productName: o.productName,

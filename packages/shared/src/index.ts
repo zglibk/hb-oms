@@ -24,3 +24,4 @@ export * from './admin-role';
 export * from './print';
 export * from './ui-config';
 export * from './dull-stock';
+export * from './customer-display';

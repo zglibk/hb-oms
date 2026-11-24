@@ -53,7 +53,9 @@
         <AppTable :data="preview.orders" row-key="id" size="small" :page="page" :page-size="pageSize">
           <el-table-column prop="orderNo" label="订单号" min-width="145" show-overflow-tooltip />
           <el-table-column prop="productionNo" label="生产单号" min-width="135" show-overflow-tooltip />
-          <el-table-column prop="customerName" label="客户" min-width="135" show-overflow-tooltip />
+          <el-table-column prop="customerName" :label="customerNameHidden ? '客户代码' : '客户'" min-width="135" show-overflow-tooltip>
+            <template #default="{ row }">{{ displayCustomer(row) || '—' }}</template>
+          </el-table-column>
           <el-table-column prop="createdAt" label="创建时间" min-width="160" show-overflow-tooltip />
         </AppTable>
         <div :inert="busy">
@@ -100,6 +102,9 @@ import {
   type CleanupCounts, type CleanupPreview,
 } from '@/api/system';
 import { disableFutureBusinessDate } from '@/utils/date';
+import { useCustomerDisplay } from '@/composables/useCustomerDisplay';
+
+const { displayCustomer, customerNameHidden } = useCustomerDisplay();
 
 const countLabels: Array<[keyof CleanupCounts, string]> = [
   ['orders', '订单'], ['products', '产品行'], ['partGroups', '部件组'], ['parts', '部件行'],

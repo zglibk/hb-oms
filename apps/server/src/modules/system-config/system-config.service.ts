@@ -45,6 +45,7 @@ export class SystemConfigService {
         loginBgSetAsDefault: 0,
         colorFieldEnabled: 1,
         customerDrawingNoEnabled: 1,
+        customerNameHidden: 0,
         dullStockColorEnabled: 1,
         productRequirementEnabled: 1,
         defaultDateFilterEnabled: 0,
@@ -76,6 +77,7 @@ export class SystemConfigService {
   async getFeatureFlags(): Promise<{
     colorFieldEnabled: boolean;
     customerDrawingNoEnabled: boolean;
+    customerNameHidden: boolean;
     dullStockColorEnabled: boolean;
     productRequirementEnabled: boolean;
     defaultDateFilterEnabled: boolean;
@@ -95,6 +97,7 @@ export class SystemConfigService {
     return {
       colorFieldEnabled: Number(row.colorFieldEnabled) === 1,
       customerDrawingNoEnabled: Number(row.customerDrawingNoEnabled) === 1,
+      customerNameHidden: Number(row.customerNameHidden) === 1,
       // 呆滞品颜色独立开关，不与 colorFieldEnabled 相与——两者各管各的（见实体注释）
       dullStockColorEnabled: Number(row.dullStockColorEnabled) === 1,
       productRequirementEnabled: Number(row.productRequirementEnabled) === 1,

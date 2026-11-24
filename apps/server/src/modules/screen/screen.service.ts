@@ -2,6 +2,7 @@ import { BadRequestException, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { FINISHED_DOC_STATUS, ORDER_STATUS, ORDER_STATUS_OPTIONS, toPieces } from '@hb-oms/shared';
 import { DashboardService } from '../dashboard/dashboard.service';
+import { CustomerDisplayService } from '../../common/services/customer-display.service';
 import {
   INBOUND_FAMILY_PARAMS,
   INBOUND_FAMILY_SQL,
@@ -38,6 +39,7 @@ export class ScreenService {
   constructor(
     private readonly dataSource: DataSource,
     private readonly dashboard: DashboardService,
+    private readonly customerDisplay: CustomerDisplayService,
   ) {}
 
   async load(fromArg?: string, toArg?: string) {
@@ -46,10 +48,11 @@ export class ScreenService {
     const fmt = monthly ? '%Y-%m' : '%Y-%m-%d';
     const buckets = this.bucketKeys(from, to, monthly);
 
+    const customerNameHidden = await this.customerDisplay.hidden();
     const [cards, customerTop, overdue, recentOutsource, stock, finished, orders, outsource, assembly, extra] =
       await Promise.all([
         this.dashboard.loadCards(),
-        this.dashboard.loadCustomerOwedTop(CUSTOMER_TOP),
+        this.dashboard.loadCustomerOwedTop(CUSTOMER_TOP, customerNameHidden),
         this.dashboard.loadOverdueOrders(),
         this.dashboard.loadRecentOutsource(),
         this.loadStockQty(),
@@ -67,7 +70,13 @@ export class ScreenService {
     const sum = (a: number[]) => a.reduce((s, v) => s + v, 0);
     const ratio = (owed: number) => (cards.totalQty > 0 ? Math.round(((cards.totalQty - owed) / cards.totalQty) * 1000) / 10 : 0);
 
+    const tables = await this.customerDisplay.attach({
+      overdueOrders: overdue.slice(0, SCREEN_LIST_LIMIT),
+      recentOutsource: recentOutsource.slice(0, SCREEN_LIST_LIMIT),
+    });
+
     return {
+      customerNameHidden,
       range: { from, to, bucket: monthly ? 'month' : 'day' },
       generatedAt: new Date().toISOString(),
       /** 实时指标卡 */
@@ -99,8 +108,7 @@ export class ScreenService {
       /** 区间：装配车间产出（支，按实际完成日） */
       workshopOutput: assembly,
       /** 实时滚动列表 */
-      overdueOrders: overdue.slice(0, SCREEN_LIST_LIMIT),
-      recentOutsource: recentOutsource.slice(0, SCREEN_LIST_LIMIT),
+      ...tables,
       summary: { ...extra, newOrders: orders.count },
     };
   }

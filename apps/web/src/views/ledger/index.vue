@@ -257,7 +257,9 @@
             <span v-else>—</span>
           </template>
         </el-table-column>
-        <el-table-column label="客户" prop="customerName" min-width="76" class-name="col-left" show-overflow-tooltip />
+        <el-table-column :label="customerNameHidden ? '客户代码' : '客户'" prop="customerName" min-width="76" class-name="col-left" show-overflow-tooltip>
+          <template #default="{ row }">{{ displayCustomer(row) || '—' }}</template>
+        </el-table-column>
         <el-table-column prop="productionNo" label="生产单号" width="88" show-overflow-tooltip>
           <template #default="{ row }">{{ row.productionNo || row.orderNo || '—' }}</template>
         </el-table-column>
@@ -377,6 +379,7 @@
 </template>
 
 <script setup lang="ts">
+import { useCustomerDisplay } from '@/composables/useCustomerDisplay';
 import { computed, nextTick, onActivated, reactive, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import {
@@ -420,6 +423,8 @@ import FilterMoreToggle from '@/components/FilterMoreToggle.vue';
 import ColorTag from '@/components/ColorTag.vue';
 import { businessToday } from '@/utils/date';
 import { useDefaultDateRange } from '@/composables/useDefaultDateRange';
+
+const { displayCustomer, customerNameHidden } = useCustomerDisplay();
 
 /** 「颜色」字段全局开关（系统配置 → 业务字段） */
 const { colorEnabled } = useFeatureFlags();

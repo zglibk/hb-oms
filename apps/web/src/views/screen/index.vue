@@ -140,7 +140,7 @@
                 @mouseleave="overdueScroll.resume()"
               >
                 <div v-for="r in data.overdueOrders" :key="r.orderProductId" class="sv__list-row">
-                  <span>{{ r.customerName || '—' }}</span>
+                  <span>{{ customerDisplayOf(r, !!data.customerNameHidden) || '—' }}</span>
                   <span :title="r.productName || r.productModel">{{ r.productName || r.productModel }}</span>
                   <span>{{ shortNum(r.deliveryOwed) }}</span>
                   <span :class="r.days > 30 ? 'sv__red' : 'sv__amber'">{{ r.days }}天</span>
@@ -196,7 +196,7 @@ import { sideLabel } from '@/constants/dict';
 import { tokenStore } from '@/utils/request';
 import { useUserStore } from '@/stores/user';
 import { useAutoScroll } from '@/composables/useAutoScroll';
-import { AUTO_SCROLL_SPEED_DEFAULT } from '@hb-oms/shared';
+import { AUTO_SCROLL_SPEED_DEFAULT, customerDisplayOf } from '@hb-oms/shared';
 import { businessToday, datePickerDay, formatDateTime } from '@/utils/date';
 
 /** 逻辑高度基准：所有字号 / 卡片高度按 1080 高的屏设计 */

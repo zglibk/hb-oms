@@ -1,3 +1,4 @@
+import { CustomerDisplayInterceptor } from '../../common/interceptors/customer-display.interceptor';
 import {
   BadRequestException,
   Body,
@@ -11,6 +12,7 @@ import {
   Query,
   Req,
   Res,
+  UseInterceptors,
 } from '@nestjs/common';
 import { ORDER_STATUS } from '@hb-oms/shared';
 import type { Request, Response } from 'express';
@@ -29,6 +31,7 @@ import { extractClientIp } from '../../common/utils/operation-log.util';
  * 读权限口径（§二）：列表/详情用菜单权限点 `order`，台账用 `ledger`。
  * 只勾这两个菜单、不勾 order:* 按钮，即为「只读订单/台账」角色。
  */
+@UseInterceptors(CustomerDisplayInterceptor)
 @Controller('order')
 export class OrderController {
   constructor(

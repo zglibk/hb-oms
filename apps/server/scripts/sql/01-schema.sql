@@ -448,6 +448,7 @@ CREATE TABLE IF NOT EXISTS t_system_config (
   -- 业务字段开关（录入与展示开关，关掉不删除既有数据）
   color_field_enabled     TINYINT      NOT NULL DEFAULT 1 COMMENT '颜色字段启用开关：1启用 0停用（停用后全系统隐藏颜色的录入与展示，不删除既有数据）',
   customer_drawing_no_enabled TINYINT  NOT NULL DEFAULT 1 COMMENT '客户图号字段启用开关：1启用 0停用（停用后全系统隐藏客户图号的录入与展示，不删除既有数据）',
+  customer_name_hidden TINYINT NOT NULL DEFAULT 0 COMMENT '不显示客户名称：0按原规则展示 1单客户栏显示客户代码',
   dull_stock_color_enabled TINYINT     NOT NULL DEFAULT 1 COMMENT '呆滞品颜色字段启用开关：1启用 0停用；**独立于 color_field_enabled**，只管呆滞品管理页的颜色列与建档弹窗',
   product_requirement_enabled TINYINT  NOT NULL DEFAULT 1 COMMENT '产品要求描述字段启用开关：1启用 0停用（停用后隐藏订单产品级「产品要求描述」的录入与展示，不删除既有数据）',
   default_date_filter_enabled TINYINT   NOT NULL DEFAULT 0 COMMENT '默认日期范围开关：1启用 0停用；停用时列表首次进入与重置均不带日期条件，启用时按页面口径加载半年范围',
@@ -689,7 +690,8 @@ CREATE TABLE IF NOT EXISTS t_dull_stock (
   id             INT AUTO_INCREMENT PRIMARY KEY,
   item_no        VARCHAR(64)  NOT NULL DEFAULT '' COMMENT '货号（如 53#）',
   product_name   VARCHAR(128) NOT NULL DEFAULT '' COMMENT '产品名称（独立档案字段；不明确可为空）',
-  customer_name  VARCHAR(128) NOT NULL DEFAULT '' COMMENT '客户名称（可选来源快照；不明确可为空；不关联 t_customer，主数据改名不回写）',
+  customer_id    INT          NULL COMMENT '选择客户档案时记录的客户ID，历史或手填客户可为空',
+  customer_name  VARCHAR(128) NOT NULL DEFAULT '' COMMENT '客户名称快照，可手填或留空，主数据改名不回写',
   production_no  VARCHAR(64)  NOT NULL DEFAULT '' COMMENT '生产单号（可选来源快照；不明确可为空；不校验订单是否存在）',
   product_model  VARCHAR(128) NOT NULL DEFAULT '' COMMENT '产品型号（未填时按 货号+产品类型组合 自动拼，共享包 formatProductModel）',
   product_type   VARCHAR(128) NOT NULL DEFAULT '' COMMENT '产品类型多选组合串（字典序逗号拼接，如 standard,self_lock）',

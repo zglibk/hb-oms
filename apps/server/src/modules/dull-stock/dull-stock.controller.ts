@@ -1,3 +1,4 @@
+import { CustomerDisplayInterceptor } from '../../common/interceptors/customer-display.interceptor';
 import {
   BadRequestException,
   Body,
@@ -37,6 +38,7 @@ import { PrintConfigService } from '../print-config/print-config.service';
  * 读权限口径（§2.1）：全部只读接口用菜单权限点 `dull-stock`，
  * 写操作另需 `dull-stock:create` / `:update` / `:delete` / `:stock`。
  */
+@UseInterceptors(CustomerDisplayInterceptor)
 @Controller('dull-stock')
 export class DullStockController {
   constructor(

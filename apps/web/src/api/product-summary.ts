@@ -16,6 +16,7 @@ export interface SummaryOrderRow {
   productionNo: string | null;
   orderNo: string | null;
   customerName: string | null;
+  customerCode?: string | null;
   qtyPcs: number;
   inQty: number;
   outQty: number;
@@ -65,6 +66,7 @@ export interface ProductSummaryQuery {
   pageSize?: number;
   keyword?: string;
   customerName?: string;
+  customerCode?: string;
   orderDateFrom?: string;
   orderDateTo?: string;
   surfaceType?: string;
@@ -102,6 +104,7 @@ export interface PeriodFlowRow {
   side: string;
   originDocNo: string | null;
   customerName: string | null;
+  customerCode?: string | null;
   productionNo: string | null;
   surfaceType: string | null;
   color: string | null;
@@ -125,6 +128,7 @@ export interface PeriodSummaryRow {
   periodIn: number;
   periodOut: number;
   periodEnd: number;
+  customerReferences?: Array<{ customerName: string | null; customerCode?: string | null }>;
   flows: PeriodFlowRow[];
 }
 
@@ -136,6 +140,7 @@ export interface PeriodSummaryQuery {
   to: string;
   keyword?: string;
   customerName?: string;
+  customerCode?: string;
   surfaceType?: string;
 }
 

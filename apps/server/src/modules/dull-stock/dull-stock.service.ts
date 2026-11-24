@@ -1,6 +1,7 @@
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, Repository } from 'typeorm';
+import { CustomerDisplayService, orderCustomerCodeSql } from '../../common/services/customer-display.service';
 import {
   DULL_STOCK_FLOW_TYPE,
   dullStockFlowDirection,
@@ -87,6 +88,7 @@ export class DullStockService {
     @InjectRepository(DullStock) private readonly repo: Repository<DullStock>,
     @InjectRepository(DullStockFlow) private readonly flowRepo: Repository<DullStockFlow>,
     private readonly dataSource: DataSource,
+    private readonly customerDisplay: CustomerDisplayService,
   ) {}
 
   /* ==================== 查询 ==================== */
@@ -117,7 +119,7 @@ export class DullStockService {
     if (query.keyword) {
       qb.andWhere(
         `(d.itemNo LIKE :kw OR d.productName LIKE :kw OR d.productModel LIKE :kw OR d.materialThickness LIKE :kw
-          OR d.customerName LIKE :kw OR d.productionNo LIKE :kw)`,
+          OR d.customerName LIKE :kw OR d.productionNo LIKE :kw OR ${orderCustomerCodeSql('d')} LIKE :kw)`,
         { kw: `%${query.keyword}%` },
       );
     }
@@ -341,15 +343,7 @@ export class DullStockService {
       throw new BadRequestException('该呆滞品未填写客户，无法打印送货单；请先编辑档案补充客户');
     }
 
-    const customers: any[] = await this.dataSource.query(
-      `SELECT customer_code, contact_phone, delivery_address, delivery_template
-         FROM t_customer
-        WHERE customer_name = ?
-        ORDER BY id ASC
-        LIMIT 1`,
-      [customerName],
-    );
-    const customer = customers[0] ?? null;
+    const customer = (await this.customerDisplay.resolve([row])).get(row);
     const label = dictLabeler(await loadDictLabels(this.dataSource, ['surface_type']));
     const surface = label('surface_type', row.surfaceType);
     const surfaceColor = [surface === '无' ? '' : surface, row.color]
@@ -375,11 +369,12 @@ export class DullStockService {
       status: 1,
       remark: flow.remark ?? flow.reason ?? '',
       creatorName: flow.creatorName ?? '',
+      customerId: row.customerId,
       customerName,
-      customerCode: String(customer?.customer_code ?? ''),
-      customerPhone: String(customer?.contact_phone ?? ''),
-      customerAddress: String(customer?.delivery_address ?? ''),
-      templateCode: String(customer?.delivery_template ?? '').trim(),
+      customerCode: customer?.customerCode ?? '',
+      customerPhone: customer?.contactPhone ?? '',
+      customerAddress: customer?.deliveryAddress ?? '',
+      templateCode: customer?.deliveryTemplate?.trim() ?? '',
       salesman: '',
       merchandiser: '',
       rows: [
@@ -422,6 +417,7 @@ export class DullStockService {
     const row = await this.repo.save(
       this.repo.create({
         ...attrs,
+        ...await this.customerSnapshot(dto),
         unit: dto.unit,
         filingDate: dto.filingDate,
         openingQty: dto.openingQty,
@@ -461,6 +457,7 @@ export class DullStockService {
 
       await mgr.getRepository(DullStock).update(id, {
         ...this.normalizeAttrs(dto),
+        ...await this.customerSnapshot(dto, row),
         unit: dto.unit,
         filingDate: dto.filingDate,
         openingQty: dto.openingQty,
@@ -502,6 +499,7 @@ export class DullStockService {
     }
 
     const wb = createWorkbook();
+    const customer = await this.customerDisplay.formatter(all.list, true);
     const ws = wb.addWorksheet('呆滞品');
     ws.columns = [
       { header: '产品代码' },
@@ -533,7 +531,7 @@ export class DullStockService {
       ws.addRow([
         r.itemNo || '',
         r.productName || '',
-        r.customerName || '',
+        customer.label(r),
         r.productionNo || '',
         r.filingDate || '',
         formatProductTypes(r.productType || ''),
@@ -900,6 +898,22 @@ export class DullStockService {
       side: (dto.side ?? '').trim(),
       remark: dto.remark?.trim() || null,
     };
+  }
+
+  /** 选择了客户档案时按ID取名称，旧档案日常编辑时保留名称快照。 */
+  private async customerSnapshot(dto: CreateDullStockDto, previous?: DullStock) {
+    const customerName = dto.customerName?.trim() ?? '';
+    if (dto.customerId === undefined && previous?.customerId && customerName === previous.customerName) {
+      return { customerId: previous.customerId, customerName };
+    }
+    if (!dto.customerId) return { customerId: null, customerName };
+    if (dto.customerId === previous?.customerId) {
+      return { customerId: previous.customerId, customerName: previous.customerName };
+    }
+    const reference = { customerId: dto.customerId };
+    const customer = (await this.customerDisplay.resolve([reference])).get(reference);
+    if (!customer) throw new BadRequestException('所选客户不存在，请重新选择');
+    return { customerId: customer.id, customerName: customer.customerName };
   }
 
   /** 取档案行并加行锁（改数路径统一走它，防并发累加丢失） */

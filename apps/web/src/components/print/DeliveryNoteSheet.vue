@@ -26,7 +26,7 @@
       <div class="doc-meta__row">
         <div class="doc-meta__item doc-meta__item--grow">
           <span class="doc-meta__label">收货单位：</span>
-          <span class="doc-meta__value">{{ note.customerName || '' }}</span>
+          <span class="doc-meta__value">{{ customerLabel }}</span>
         </div>
         <div class="doc-meta__item">
           <span class="doc-meta__label">送货单号：</span>
@@ -50,7 +50,7 @@
       <div class="doc-meta__row">
         <div class="doc-meta__item doc-meta__item--grow">
           <span class="doc-meta__label">客户</span>
-          <span class="doc-meta__value">{{ note.customerName || '' }}</span>
+          <span class="doc-meta__value">{{ customerLabel }}</span>
         </div>
         <div class="doc-meta__item doc-meta__item--wide">
           <span class="doc-meta__label">电话：</span>
@@ -128,6 +128,7 @@ import {
   type DeliveryColumn,
 } from '@/constants/delivery-note';
 import { useFeatureFlags } from '@/composables/useFeatureFlags';
+import { customerDisplayOf } from '@hb-oms/shared';
 import type { PrintProfileConfig } from '@/api/print-config';
 import { printPaperBodyOf } from '@/utils/print-paper';
 
@@ -186,7 +187,12 @@ const footerNoteParts = computed(() => footerNotePartsOf(tpl.value.footerNote));
  * ⚠️ 打印页是顶层路由、没有 Layout 兜底，开关由它自己 `featureStore.load()`；
  * 服务端渲染 PDF 时走的也是那条路径，所以这里读到的值与页面一致。
  */
-const { colorEnabled } = useFeatureFlags();
+const { colorEnabled, customerNameHidden } = useFeatureFlags();
+const customerLabel = computed(() => {
+  const note = props.note;
+  if (customerNameHidden.value && note.customerCodeLabels?.length) return note.customerCodeLabels.join('、');
+  return customerDisplayOf(note, customerNameHidden.value, note.bizType === 'dull_stock_shipment');
+});
 const cols = computed(() =>
   tpl.value.columns.filter((c) => !c.flag || (c.flag === 'colorEnabled' && colorEnabled.value)),
 );

@@ -1,3 +1,4 @@
+import { CustomerDisplayInterceptor } from '../../common/interceptors/customer-display.interceptor';
 import {
   BadRequestException,
   Body,
@@ -28,6 +29,7 @@ import { SkipTransform } from '../../common/decorators/skip-transform.decorator'
 import { CurrentUser, CurrentUserPayload } from '../../common/decorators/current-user.decorator';
 
 /** 读权限口径（§二）：开单信息页用菜单权限点 `basic:process-info` */
+@UseInterceptors(CustomerDisplayInterceptor)
 @Controller('process-info')
 export class ProcessInfoController {
   constructor(private readonly service: ProcessInfoService) {}

@@ -72,7 +72,9 @@
         <el-table-column label="规格" width="90">
           <template #default="{ row }">{{ row.dimension || '—' }}</template>
         </el-table-column>
-        <el-table-column label="客户名称" prop="customerName" width="150" class-name="col-left" show-overflow-tooltip />
+        <el-table-column :label="customerNameHidden ? '客户代码' : '客户名称'" prop="customerName" width="150" class-name="col-left" show-overflow-tooltip>
+          <template #default="{ row }">{{ displayCustomer(row) || '—' }}</template>
+        </el-table-column>
         <el-table-column label="产品名称" prop="productName" width="150" class-name="col-left" show-overflow-tooltip />
         <el-table-column label="生产机台" width="110">
           <template #default="{ row }">{{ machinesDisplay(row) }}</template>
@@ -136,6 +138,7 @@
 </template>
 
 <script setup lang="ts">
+import { useCustomerDisplay } from '@/composables/useCustomerDisplay';
 import { onActivated, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox, type UploadFile } from 'element-plus';
@@ -156,6 +159,8 @@ import AppPagination from '@/components/AppPagination.vue';
 import AppActions from '@/components/AppActions.vue';
 import ColorTag from '@/components/ColorTag.vue';
 import { businessToday } from '@/utils/date';
+
+const { displayCustomer, customerNameHidden } = useCustomerDisplay();
 
 const router = useRouter();
 const loading = ref(false);

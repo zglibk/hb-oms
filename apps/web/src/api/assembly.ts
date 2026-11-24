@@ -21,6 +21,7 @@ export interface AssemblyBatchRow {
   status: number;
   orderNo: string | null;
   customerName: string | null;
+  customerCode?: string | null;
   productionNo: string | null;
   productModel: string | null;
   dimensionText: string | null;
@@ -39,6 +40,7 @@ export interface AssemblyGroupRow {
   orderId: number;
   orderNo: string | null;
   customerName: string | null;
+  customerCode?: string | null;
   orderDate: string | null;
   productionNo: string | null;
   itemNo: string | null;

@@ -1,3 +1,4 @@
+import { CustomerDisplayInterceptor } from '../../common/interceptors/customer-display.interceptor';
 import {
   Body,
   Controller,
@@ -8,6 +9,7 @@ import {
   Post,
   Put,
   Query,
+  UseInterceptors,
 } from '@nestjs/common';
 import { OutsourceService } from './outsource.service';
 import {
@@ -30,6 +32,7 @@ import { CurrentUser, CurrentUserPayload } from '../../common/decorators/current
  *
  * 读权限口径（§二）：只读接口用菜单权限点 `outsource`。
  */
+@UseInterceptors(CustomerDisplayInterceptor)
 @Controller('outsource')
 export class OutsourceController {
   constructor(private readonly service: OutsourceService) {}

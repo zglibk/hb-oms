@@ -17,6 +17,7 @@ export interface OutsourcePartRow {
   /** ===== 订单侧快照（只读展示） ===== */
   orderNo: string | null;
   customerName: string | null;
+  customerCode?: string | null;
   productionNo: string | null;
   itemNo: string | null;
   productName: string | null;
@@ -54,6 +55,7 @@ export interface PartGroupOption {
   orderProductId: number;
   orderNo: string | null;
   customerName: string | null;
+  customerCode?: string | null;
   productionNo: string | null;
   itemNo: string | null;
   productName: string | null;

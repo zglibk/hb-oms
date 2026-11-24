@@ -295,7 +295,9 @@
         <el-table-column type="selection" width="46" reserve-selection />
         <el-table-column type="index" label="序号" width="56" align="center" :index="pickerRowIndex" />
         <el-table-column label="订单号" prop="orderNo" width="130" show-overflow-tooltip />
-        <el-table-column label="客户" prop="customerName" width="96" show-overflow-tooltip />
+        <el-table-column :label="customerNameHidden ? '客户代码' : '客户'" prop="customerName" width="96" show-overflow-tooltip>
+          <template #default="{ row }">{{ displayCustomer(row) || '—' }}</template>
+        </el-table-column>
         <el-table-column label="生产单号" prop="productionNo" width="120" show-overflow-tooltip />
         <el-table-column label="产品代码" width="110" show-overflow-tooltip>
           <template #default="{ row }">{{ sanitizeItemCode(row.itemNo) || '—' }}</template>
@@ -347,6 +349,7 @@
 </template>
 
 <script setup lang="ts">
+import { useCustomerDisplay } from '@/composables/useCustomerDisplay';
 defineOptions({ name: 'OutsourceForm' });
 
 import { computed, nextTick, reactive, ref, watch } from 'vue';
@@ -386,6 +389,8 @@ import {
   confirmOverReturn,
 } from '@/composables/useOutsourceEntry';
 
+const { displayCustomer, customerNameHidden } = useCustomerDisplay();
+
 /** 「颜色」字段全局开关（系统配置 → 业务字段） */
 const { colorEnabled } = useFeatureFlags();
 
@@ -403,6 +408,7 @@ interface ItemRow {
   side: string;
   orderNo: string | null;
   customerName: string | null;
+  customerCode?: string | null;
   productionNo: string | null;
   itemNo: string | null;
   productName: string | null;
@@ -572,7 +578,7 @@ interface PickerFilterOptions {
 const pickerFilterOptions = computed<PickerFilterOptions>(() => {
   const all = visibleScope.value;
   const customerRows = all.filter((row) =>
-    pickerTextEquals(row.customerName, pickerQuery.customerName),
+    pickerTextEquals(displayCustomer(row), pickerQuery.customerName),
   );
   const productNameRows = customerRows.filter((row) =>
     pickerTextEquals(row.productName, pickerQuery.productName),
@@ -581,7 +587,7 @@ const pickerFilterOptions = computed<PickerFilterOptions>(() => {
     pickerProductTypeIncludes(row.productType, pickerQuery.productType),
   );
   return {
-    customerNames: distinctPickerValues(all, (row) => row.customerName),
+    customerNames: distinctPickerValues(all, displayCustomer),
     productNames: distinctPickerValues(customerRows, (row) => row.productName),
     productTypes: distinctProductTypes(productNameRows),
     surfaceTypes: distinctPickerValues(productTypeRows, (row) => row.surfaceType),
@@ -604,13 +610,18 @@ const productNameSelectOptions = computed(() =>
 );
 const options = computed(() => visibleScope.value.filter((row) => (
   pickerTextIncludes(row.orderNo, appliedPickerQuery.orderNo)
-  && pickerTextEquals(row.customerName, appliedPickerQuery.customerName)
+  && pickerTextEquals(displayCustomer(row), appliedPickerQuery.customerName)
   && pickerTextIncludes(row.productionNo, appliedPickerQuery.productionNo)
   && pickerTextEquals(row.productName, appliedPickerQuery.productName)
   && pickerProductTypeIncludes(row.productType, appliedPickerQuery.productType)
   && pickerTextEquals(row.surfaceType, appliedPickerQuery.surfaceType)
-  && pickerTextIncludes(row.searchText, appliedPickerQuery.keyword)
+  && (pickerTextIncludes(row.searchText, appliedPickerQuery.keyword)
+    || pickerTextIncludes(row.customerCode, appliedPickerQuery.keyword))
 )));
+watch(customerNameHidden, () => {
+  pickerQuery.customerName = '';
+  appliedPickerQuery.customerName = '';
+});
 const pickerPage = ref(1);
 const pickerPageSize = ref(50);
 const optionPageRows = computed(() => {
@@ -705,7 +716,7 @@ async function initializePicker() {
       ...row,
       searchText: row.searchText ?? [
         row.orderNo,
-        row.customerName,
+        displayCustomer(row),
         row.productionNo,
         row.itemNo,
         row.productName,
@@ -756,6 +767,7 @@ function confirmPick() {
       side: o.side,
       orderNo: o.orderNo,
       customerName: o.customerName,
+        customerCode: o.customerCode,
       productionNo: o.productionNo,
       itemNo: o.itemNo,
       productName: o.productName,

@@ -27,7 +27,7 @@
             </el-form-item>
           </el-col>
           <el-col :xs="24" :sm="12" :md="8">
-            <el-form-item label="客户名称">
+            <el-form-item :label="customerNameHidden ? '客户代码' : '客户名称'">
               <el-select
                 v-model="customerPick"
                 filterable
@@ -41,7 +41,10 @@
                 @change="onCustomerPick"
                 @visible-change="(v: boolean) => v && resetCustomerFilter()"
               >
-                <el-option v-for="c in customerOptions" :key="c.id" :value="c.id" :label="c.customerName">
+                <template #label="{ label, value }">
+                  {{ typeof value === 'number' ? label : displayCustomer({ customerName: form.customerName, customerCode: customerCodeSnapshot }) }}
+                </template>
+                <el-option v-for="c in customerOptions" :key="c.id" :value="c.id" :label="displayCustomer(c)">
                   <span class="opt-name">{{ c.customerName }}</span>
                   <span class="opt-code">{{ c.customerCode }}</span>
                 </el-option>
@@ -200,6 +203,7 @@
 </template>
 
 <script setup lang="ts">
+import { useCustomerDisplay } from '@/composables/useCustomerDisplay';
 import { reactive, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, type FormInstance, type UploadFile } from 'element-plus';
@@ -213,6 +217,8 @@ import { getAllCustomers, type CustomerItem } from '@/api/customer';
 import { uploadFile } from '@/api/file';
 import { normalizeDimensionText } from '@/constants/dict';
 import { useFeatureFlags } from '@/composables/useFeatureFlags';
+
+const { displayCustomer, customerNameHidden } = useCustomerDisplay();
 
 /** 规格「10寸→250mm」的换算系数（系统配置 → 业务字段 → 单位换算） */
 const { inchToMm } = useFeatureFlags();
@@ -280,6 +286,7 @@ const customers = ref<CustomerItem[]>([]);
 const customerOptions = ref<CustomerItem[]>([]);
 /** number = 选中已有客户 id；string = 手输的新客户名；'' = 未选 */
 const customerPick = ref<number | string>('');
+const customerCodeSnapshot = ref<string | null>(null);
 
 function resetCustomerFilter() {
   customerOptions.value = customers.value;
@@ -295,6 +302,7 @@ function filterCustomers(q: string) {
     : customers.value;
 }
 function onCustomerPick(v: number | string) {
+  customerCodeSnapshot.value = null;
   if (typeof v === 'number') {
     const hit = customers.value.find((c) => c.id === v);
     form.customerId = hit?.id;
@@ -313,6 +321,7 @@ async function init() {
     customerOptions.value = customers.value;
     if (editId.value) {
       const row = await getProcessInfoDetail(editId.value);
+      customerCodeSnapshot.value = row.customerCode ?? null;
       Object.assign(form, {
         drawingNo: row.drawingNo,
         drawingVersionOuter: row.drawingVersionOuter ?? '', drawingVersionMiddle: row.drawingVersionMiddle ?? '', drawingVersionInner: row.drawingVersionInner ?? '',

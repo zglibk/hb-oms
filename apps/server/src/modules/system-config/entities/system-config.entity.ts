@@ -77,6 +77,12 @@ export class SystemConfig {
   })
   customerDrawingNoEnabled: number;
 
+  @Column({
+    name: 'customer_name_hidden', type: 'tinyint', default: 0,
+    comment: '不显示客户名称：0按原规则展示 1单客户栏显示客户代码',
+  })
+  customerNameHidden: number;
+
   /**
    * 「呆滞品颜色」字段启用开关：1启用 0停用。
    *

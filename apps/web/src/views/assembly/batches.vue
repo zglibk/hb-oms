@@ -18,7 +18,7 @@
       <div v-if="data?.product" class="bd-head">
         <span class="bd-meta">订单号 {{ data.product.orderNo || '—' }}</span>
         <span class="bd-meta">生产单号 {{ data.product.productionNo || '—' }}</span>
-        <span class="bd-meta">{{ data.product.customerName || '—' }}</span>
+        <span class="bd-meta">{{ displayCustomer(data.product) || '—' }}</span>
         <span class="bd-meta">规格 {{ data.product.dimensionText || '—' }}</span>
         <span class="bd-meta">订单数 <b>{{ data.product.qtyPcs }}</b> 支</span>
         <!-- disable-transitions：同产品间切换时 v-if 翻转可能发生在不可见状态，
@@ -220,6 +220,7 @@
 </template>
 
 <script setup lang="ts">
+import { useCustomerDisplay } from '@/composables/useCustomerDisplay';
 import { computed, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -238,6 +239,8 @@ import AppActions from '@/components/AppActions.vue';
 import ColorTag from '@/components/ColorTag.vue';
 import { businessToday, disableFutureBusinessDate, formatDateTime } from '@/utils/date';
 import { newCreateRequestId } from '@/utils/idempotency';
+
+const { displayCustomer } = useCustomerDisplay();
 
 const route = useRoute();
 const router = useRouter();

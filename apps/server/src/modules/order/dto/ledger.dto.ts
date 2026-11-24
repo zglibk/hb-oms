@@ -25,6 +25,7 @@ export class QueryLedgerDto {
   @IsOptional() @IsString() keyword?: string;
 
   @IsOptional() @IsString() @MaxLength(128) customerName?: string;
+  @IsOptional() @IsString() @MaxLength(64) customerCode?: string;
 
   @IsOptional() @IsString() @MaxLength(64) salesman?: string;
 

@@ -1,3 +1,4 @@
+import { orderCustomerCodeSql } from '../../common/services/customer-display.service';
 import {
   BadRequestException,
   ConflictException,
@@ -127,6 +128,7 @@ export class OrderService {
       // 生产单号已上移订单级，直接查 o；货号仍在产品行，用子查询命中后回联订单
       qb.andWhere(
         `(o.orderNo LIKE :kw OR o.poNo LIKE :kw OR o.productionNo LIKE :kw OR o.customerName LIKE :kw
+          OR ${orderCustomerCodeSql()} LIKE :kw
           OR o.id IN (SELECT p.order_id FROM t_order_product p WHERE p.item_no LIKE :kw OR p.customer_drawing_no LIKE :kw))`,
         { kw: `%${query.keyword}%` },
       );

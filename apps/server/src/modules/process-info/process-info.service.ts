@@ -1,3 +1,4 @@
+import { CustomerDisplayService, orderCustomerCodeSql } from '../../common/services/customer-display.service';
 import {
   BadRequestException,
   ConflictException,
@@ -259,6 +260,7 @@ function formatMachinesCell(thin?: string | null, thick?: string | null): string
 @Injectable()
 export class ProcessInfoService {
   constructor(
+    private readonly customerDisplay: CustomerDisplayService,
     @InjectRepository(ProcessInfo)
     private readonly repo: Repository<ProcessInfo>,
     @InjectRepository(ProcessInfoHistory)
@@ -338,7 +340,7 @@ export class ProcessInfoService {
     const qb = this.repo.createQueryBuilder('p');
     if (query.keyword) {
       qb.andWhere(
-        '(p.drawingNo LIKE :kw OR p.customerName LIKE :kw OR p.productName LIKE :kw)',
+        `(p.drawingNo LIKE :kw OR p.customerName LIKE :kw OR p.productName LIKE :kw OR ${orderCustomerCodeSql('p')} LIKE :kw)`,
         { kw: `%${query.keyword}%` },
       );
     }
@@ -455,11 +457,11 @@ export class ProcessInfoService {
   }
 
   /** 工作表通用装饰：表头加粗 + 列宽 + 全边框；withReview=true 时追加审核意见/意见截图两列（仅导出） */
-  private decorateSheet(ws: ExcelJS.Worksheet, withReview = false) {
+  private decorateSheet(ws: ExcelJS.Worksheet, withReview = false, customerNameHidden = false) {
     const headers = withReview ? [...SHEET_HEADERS, ...EXPORT_REVIEW_HEADERS] : [...SHEET_HEADERS];
     const widths = withReview ? [...SHEET_WIDTHS, ...EXPORT_REVIEW_WIDTHS] : SHEET_WIDTHS;
     ws.columns = headers.map((h, i) => ({
-      header: h === '图号' ? `*${h}` : h,
+      header: h === '图号' ? `*${h}` : h === '客户' && customerNameHidden ? '客户代码' : h,
       width: widths[i],
     }));
     const header = ws.getRow(1);
@@ -485,6 +487,7 @@ export class ProcessInfoService {
     p: Partial<ProcessInfo>,
     groupIndex = 0,
     withReview = false,
+    customerLabel = p.customerName ?? '',
   ): { start: number; end: number } {
     const start = ws.rowCount + 1;
     const parts = PART_ORDER.filter((part) => {
@@ -496,7 +499,7 @@ export class ProcessInfoService {
       const f = part ? PART_ROW_FIELDS[part.key] : null;
       ws.addRow([
         p.drawingNo ?? '',
-        p.customerName ?? '',
+        customerLabel,
         p.productName ?? '',
         p.dimension ?? '',
         formatMachinesCell(p.machines, p.machinesThick),
@@ -597,7 +600,7 @@ export class ProcessInfoService {
     const qb = this.repo.createQueryBuilder('p');
     if (query.keyword) {
       qb.andWhere(
-        '(p.drawingNo LIKE :kw OR p.customerName LIKE :kw OR p.productName LIKE :kw)',
+        `(p.drawingNo LIKE :kw OR p.customerName LIKE :kw OR p.productName LIKE :kw OR ${orderCustomerCodeSql('p')} LIKE :kw)`,
         { kw: `%${query.keyword}%` },
       );
     }
@@ -609,9 +612,10 @@ export class ProcessInfoService {
 
     const wb = new ExcelJS.Workbook();
     const ws = wb.addWorksheet('开单信息');
-    this.decorateSheet(ws, true);
+    const customer = await this.customerDisplay.formatter(items);
+    this.decorateSheet(ws, true, customer.hidden);
     for (const [i, p] of items.entries()) {
-      const { start, end } = this.appendRecordRows(ws, p, i, true);
+      const { start, end } = this.appendRecordRows(ws, p, i, true, customer.label(p));
       await this.embedReviewImages(wb, ws, p, start, end);
     }
     return Buffer.from(await wb.xlsx.writeBuffer());
@@ -698,6 +702,8 @@ export class ProcessInfoService {
       h = HEADER_ALIASES[h] ?? h;
       colOf.set(h, colNumber);
     });
+    const codeColumn = colOf.get('客户代码');
+    if (codeColumn) colOf.set('客户', codeColumn);
     for (const required of ['图号', '部件']) {
       if (!colOf.has(required)) {
         throw new BadRequestException(`模板缺少必填列「${required}」，请下载最新模板（一图号三行格式）`);
@@ -791,6 +797,16 @@ export class ProcessInfoService {
     // 与库内判重
     const existing = await this.repo.find();
     const byDrawing = new Map(existing.map((p) => [p.drawingNo, p]));
+    if (codeColumn) {
+      const resolveCustomer = await this.customerDisplay.importResolver(rows.map((row) => row.customerName ?? ''));
+      for (const row of rows) {
+        try {
+          Object.assign(row, resolveCustomer(row.customerName ?? '', byDrawing.get(row.drawingNo ?? '')));
+        } catch (error) {
+          errors.push(`第 ${row._row} 行：${(error as Error).message}`);
+        }
+      }
+    }
     for (const r of rows) {
       if (!overwrite && r.drawingNo && byDrawing.has(r.drawingNo)) {
         errors.push(`第 ${r._row} 行：生产图号「${r.drawingNo}」已存在（可开启「覆盖更新」）`);

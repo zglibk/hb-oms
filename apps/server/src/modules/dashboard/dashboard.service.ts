@@ -1,5 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
+import { UNLINKED_CUSTOMER_CODE } from '@hb-oms/shared';
+import { orderCustomerCodeSql } from '../../common/services/customer-display.service';
 import {
   FINISHED_DOC_STATUS,
   ORDER_STATUS,
@@ -353,16 +355,19 @@ export class DashboardService {
    * 客户发货欠数 TOP N（数据大屏用）：同 activeGroupsFrom 的进行中产品行，
    * 欠数**逐产品行取正**再按客户汇总（同 loadCards 口径：A 产品超发抵不了 B 产品欠的货）。
    */
-  async loadCustomerOwedTop(limit: number): Promise<Array<{ customerName: string; deliveryOwed: number }>> {
+  async loadCustomerOwedTop(limit: number, customerNameHidden = false): Promise<Array<{ customerName: string; deliveryOwed: number }>> {
+    const customer = customerNameHidden
+      ? `COALESCE(${orderCustomerCodeSql()}, IF(NULLIF(TRIM(o.customer_name), '') IS NULL, '（未填客户）', ?))`
+      : "IFNULL(NULLIF(o.customer_name, ''), '（未填客户）')";
     const rows: any[] = await this.dataSource.query(
-      `SELECT IFNULL(NULLIF(o.customer_name, ''), '（未填客户）') AS customerName,
+      `SELECT ${customer} AS customerName,
               SUM(GREATEST(p.qty_pcs - IFNULL(fin.out_qty, 0), 0)) AS deliveryOwed
        ${this.activeGroupsFrom}
        GROUP BY customerName
        HAVING deliveryOwed > 0
        ORDER BY deliveryOwed DESC
        LIMIT ?`,
-      [...this.activeGroupsParams, limit],
+      [...(customerNameHidden ? [UNLINKED_CUSTOMER_CODE] : []), ...this.activeGroupsParams, limit],
     );
     return rows.map((r) => ({ customerName: r.customerName, deliveryOwed: Number(r.deliveryOwed) || 0 }));
   }

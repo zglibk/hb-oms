@@ -56,7 +56,7 @@
         <div class="section-title">订单信息</div>
         <el-row :gutter="16">
           <el-col :xs="24" :sm="12" :md="8">
-            <el-form-item label="客户名称" prop="customerName">
+            <el-form-item :label="customerNameHidden ? '客户代码' : '客户名称'" prop="customerName">
               <el-select
                 v-model="customerPick"
                 filterable
@@ -71,7 +71,10 @@
                 @change="onCustomerPick"
                 @visible-change="(v: boolean) => v && resetCustomerFilter()"
               >
-                <el-option v-for="c in customerOptions" :key="c.id" :value="c.id" :label="c.customerName">
+                <template #label="{ label, value }">
+                  {{ typeof value === 'number' ? label : displayCustomer({ customerName: form.customerName, customerCode: customerCodeSnapshot }) }}
+                </template>
+                <el-option v-for="c in customerOptions" :key="c.id" :value="c.id" :label="displayCustomer(c)">
                   <span class="opt-name">{{ c.customerName }}</span>
                   <span class="opt-code">{{ c.customerCode }}</span>
                 </el-option>
@@ -553,6 +556,7 @@
 </template>
 
 <script setup lang="ts">
+import { useCustomerDisplay } from '@/composables/useCustomerDisplay';
 import { computed, reactive, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox, type FormInstance, type UploadFile } from 'element-plus';
@@ -612,6 +616,8 @@ import { useFeatureFlags } from '@/composables/useFeatureFlags';
 import { preloadCountryFlags, preloadCountryFlagsWhenIdle } from '@/utils/flag-preload';
 import { businessToday, datePickerDay } from '@/utils/date';
 import { newCreateRequestId } from '@/utils/idempotency';
+
+const { displayCustomer, customerNameHidden } = useCustomerDisplay();
 
 /** 业务字段全局开关（系统配置 → 业务字段） */
 const { colorEnabled, customerDrawingNoEnabled, productRequirementEnabled, inchToMm } =
@@ -949,6 +955,7 @@ Promise.all([loadDict('surface_type'), loadDict('product_type')]).then(([sf, pt]
 const customers = ref<CustomerItem[]>([]);
 const customerOptions = ref<CustomerItem[]>([]);
 const customerPick = ref<number | string>('');
+const customerCodeSnapshot = ref<string | null>(null);
 function resetCustomerFilter() {
   customerOptions.value = customers.value;
 }
@@ -961,6 +968,7 @@ function filterCustomers(q: string) {
     : customers.value;
 }
 function onCustomerPick(v: number | string) {
+  customerCodeSnapshot.value = null;
   if (typeof v === 'number') {
     const hit = customers.value.find((c) => c.id === v);
     form.customerId = hit?.id;
@@ -990,6 +998,7 @@ async function init() {
       // 复制模式与编辑模式共用同一条回显路径，差异只在「不继承的字段」（见 copyFromId 注释）
       const isCopy = !editId.value;
       const row = await getOrderDetail(sourceId);
+      customerCodeSnapshot.value = row.customerCode ?? null;
       if (isCopy) {
         copyHint.value =
           `已复制 ${row.orderNo} 的内容，PO#/交期已清空，请填写新的订单交期` +
@@ -1629,6 +1638,7 @@ async function onDrawingChange(p: ProductRow, g: GroupRow) {
   if (info.customerName && !form.customerName) {
     form.customerName = info.customerName;
     customerPick.value = info.customerName;
+    customerCodeSnapshot.value = info.customerCode ?? null;
   }
   ElMessage.success(`已按图号「${dn}」带入工艺信息`);
 }

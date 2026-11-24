@@ -1,3 +1,5 @@
+import { CustomerDisplayService, orderCustomerCodeSql } from '../../common/services/customer-display.service';
+import { UNLINKED_CUSTOMER_CODE } from '@hb-oms/shared';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import * as ExcelJS from 'exceljs';
@@ -220,6 +222,7 @@ const LEDGER_SORT_SQL: Record<LedgerSortField, string> = {
 @Injectable()
 export class OrderLedgerService {
   constructor(
+    private readonly customerDisplay: CustomerDisplayService,
     private readonly dataSource: DataSource,
     // 导出文件由服务端生成，前端的字段显隐管不到，故导出列要自己读一次开关
     private readonly systemConfig: SystemConfigService,
@@ -238,15 +241,18 @@ export class OrderLedgerService {
     }
     if (query.keyword) {
       // 生产图号在部件组上（展开行才显示），但要能搜到——故用 EXISTS 下钻匹配
-      where.push(`(o.order_no LIKE ? OR o.customer_name LIKE ? OR o.production_no LIKE ?
+      where.push(`(o.order_no LIKE ? OR o.customer_name LIKE ? OR o.production_no LIKE ? OR ${orderCustomerCodeSql()} LIKE ?
                    OR p.item_no LIKE ? OR p.product_name LIKE ? OR p.material_code LIKE ?
                    OR EXISTS (SELECT 1 FROM t_order_part_group g2
                                WHERE g2.order_product_id = p.id
                                  AND (g2.product_model LIKE ? OR g2.drawing_no LIKE ?)))`);
       const kw = `%${query.keyword}%`;
-      params.push(kw, kw, kw, kw, kw, kw, kw, kw);
+      params.push(kw, kw, kw, kw, kw, kw, kw, kw, kw);
     }
-    if (query.customerName) {
+    if (query.customerCode) {
+      where.push(`${orderCustomerCodeSql()} = ?`);
+      params.push(query.customerCode);
+    } else if (query.customerName) {
       where.push('o.customer_name = ?');
       params.push(query.customerName);
     }
@@ -392,9 +398,11 @@ export class OrderLedgerService {
     );
     const total = Number(countRows?.[0]?.cnt ?? 0);
 
-    const sortExpression = query.sortBy && Object.prototype.hasOwnProperty.call(LEDGER_SORT_SQL, query.sortBy)
-      ? LEDGER_SORT_SQL[query.sortBy]
-      : LEDGER_SORT_SQL.orderDate;
+    let sortExpression = query.sortBy && Object.prototype.hasOwnProperty.call(LEDGER_SORT_SQL, query.sortBy)
+      ? LEDGER_SORT_SQL[query.sortBy] : LEDGER_SORT_SQL.orderDate;
+    if (query.sortBy === 'customerName' && await this.customerDisplay.hidden()) {
+      sortExpression = `COALESCE(${orderCustomerCodeSql()}, IF(TRIM(o.customer_name) = '', '', '${UNLINKED_CUSTOMER_CODE}'))`;
+    }
     const sortDirection = query.sortOrder === 'asc' ? 'ASC' : 'DESC';
 
     const rows: any[] = await this.dataSource.query(
@@ -773,6 +781,8 @@ export class OrderLedgerService {
       ['surface_type', 'assembly_workshop', 'part_group_type'],
     );
     const label = dictLabeler(dict);
+    const customer = await this.customerDisplay.formatter(list);
+    const customerHeader = customer.hidden ? '客户代码' : '客户';
     const unitLabel = (v: string | null) =>
       UNIT_OPTIONS.find((o) => o.value === v)?.label ?? (v ?? '');
     // 「颜色」字段停用时整列不输出——台账页也不显示，导出留一列空值只是噪音
@@ -793,7 +803,7 @@ export class OrderLedgerService {
     const columns: LedgerExportColumn[] = [
       { header: '下单日期', width: 12 },
       { header: '跟单员', width: 10 },
-      { header: '客户', width: 20 },
+      { header: customerHeader, width: 20 },
       { header: '生产单号', width: 16 },
       { header: '产品代码', width: 14 },
       { header: '产品名称', width: 20 },
@@ -868,7 +878,7 @@ export class OrderLedgerService {
       ws.addRow([
         r.orderDate ?? '',
         r.merchandiser ?? '',
-        r.customerName ?? '',
+        customer.label(r),
         r.productionNo || r.orderNo || '',
         sanitizeItemCode(r.itemNo) || r.materialCode || '',
         r.productName || r.productModel || '',
@@ -916,7 +926,7 @@ export class OrderLedgerService {
       if (i >= 0) cells[i] = v;
     };
     cells[0] = '合计';
-    put('客户', `${summary.rows} 行`);
+    put(customerHeader, `${summary.rows} 行`);
     put('订单数(支)', summary.totalQty);
     put('已入库数', summary.totalIn);
     put('未入库数', summary.totalProductionOwed);
@@ -984,6 +994,8 @@ export class OrderLedgerService {
     //    行本身就是产品级，组级字段（组类型/图号/版本/料厚）改从行内 partGroups 取，
     //    由 joinGroupField 按组序去重并列，与台账导出同一处理方式。
     const planRows = list;
+    const customer = await this.customerDisplay.formatter(planRows);
+    const customerHeader = customer.hidden ? '客户代码' : '客户';
     const productIds = planRows.map((r) => r.orderProductId);
     const extraRows: any[] = await this.dataSource.query(
       `SELECT p.id            AS productId,
@@ -1034,7 +1046,7 @@ export class OrderLedgerService {
       { header: '下单日期', width: 12 },
       { header: '业务员', width: 10 },
       { header: '跟单员', width: 10 },
-      { header: '客户', width: 20 },
+      { header: customerHeader, width: 20 },
       { header: '订单编号', width: 16 },
       { header: 'PO#', width: 14 },
       { header: '产品代码', width: 10 },
@@ -1096,7 +1108,7 @@ export class OrderLedgerService {
         f.orderDate ?? '',
         f.salesman ?? '',
         f.merchandiser ?? '',
-        f.customerName ?? '',
+        customer.label(f),
         f.productionNo || f.orderNo || '',
         ex.poNo ?? '',
         sanitizeItemCode(f.itemNo),
@@ -1142,7 +1154,7 @@ export class OrderLedgerService {
       if (i >= 0) cells[i] = v;
     };
     cells[0] = '合计';
-    put('客户', `${planRows.length} 个产品`);
+    put(customerHeader, `${planRows.length} 个产品`);
     put('订单数(支)', sumQtyPcs);
     put('成品入库', sumIn);
     put('成品欠数', sumQtyPcs - sumIn);

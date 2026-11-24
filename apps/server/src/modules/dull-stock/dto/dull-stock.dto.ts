@@ -41,6 +41,7 @@ export class DullStockAttrDto {
   @IsOptional() @IsString() @MaxLength(128, { message: '产品名称不能超过 128 个字符' }) productName?: string;
 
   @IsOptional() @IsString() @MaxLength(128, { message: '客户名称不能超过 128 个字符' }) customerName?: string;
+  @IsOptional() @IsInt({ message: '客户ID无效' }) @Min(1, { message: '客户ID无效' }) customerId?: number | null;
 
   @IsOptional() @IsString() @MaxLength(64, { message: '生产单号不能超过 64 个字符' }) productionNo?: string;
 

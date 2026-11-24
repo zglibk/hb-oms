@@ -10,6 +10,7 @@ export interface ProcessInfoItem {
   dimension: string | null;
   customerId: number | null;
   customerName: string | null;
+  customerCode?: string | null;
   productName: string | null;
   machines: string | null;
   machinesThick: string | null;

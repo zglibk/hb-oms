@@ -16,6 +16,7 @@ export class QueryProductSummaryDto {
   @IsOptional() @IsString() keyword?: string;
 
   @IsOptional() @IsString() @MaxLength(128) customerName?: string;
+  @IsOptional() @IsString() @MaxLength(64) customerCode?: string;
 
   /** 下单日期区间 */
   @IsOptional() @IsDateString() orderDateFrom?: string;
@@ -58,6 +59,7 @@ export class QueryPeriodSummaryDto {
   @IsOptional() @IsString() keyword?: string;
 
   @IsOptional() @IsString() @MaxLength(128) customerName?: string;
+  @IsOptional() @IsString() @MaxLength(64) customerCode?: string;
 
   @IsOptional() @IsString() @MaxLength(32) surfaceType?: string;
 }

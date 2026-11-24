@@ -1,3 +1,4 @@
+import { CustomerDisplayInterceptor } from '../../common/interceptors/customer-display.interceptor';
 import {
   BadRequestException,
   Body,
@@ -24,6 +25,7 @@ import { CurrentUser, CurrentUserPayload } from '../../common/decorators/current
 import { sendXlsx } from '../../common/utils/excel-response.util';
 import { businessToday } from '../../common/utils/date-range.util';
 
+@UseInterceptors(CustomerDisplayInterceptor)
 @Controller('production-bom')
 export class ProductionBomController {
   constructor(private readonly service: ProductionBomService) {}

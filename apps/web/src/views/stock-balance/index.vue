@@ -84,8 +84,8 @@
         <el-table-column label="生产单号" width="100" show-overflow-tooltip>
           <template #default="{ row }">{{ row.productionNo || '—' }}</template>
         </el-table-column>
-        <el-table-column label="客户" prop="customerName" min-width="96" class-name="col-left" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.customerName || '—' }}</template>
+        <el-table-column :label="customerNameHidden ? '客户代码' : '客户'" prop="customerName" min-width="96" class-name="col-left" show-overflow-tooltip>
+          <template #default="{ row }">{{ displayCustomer(row) || '—' }}</template>
         </el-table-column>
         <el-table-column label="批次" width="72" align="center">
           <template #default="{ row }">{{ row.batchNo || '—' }}</template>
@@ -121,6 +121,7 @@
 </template>
 
 <script setup lang="ts">
+import { useCustomerDisplay } from '@/composables/useCustomerDisplay';
 import { computed, onActivated, reactive, ref } from 'vue';
 import { ElMessage } from 'element-plus';
 import { Search, InfoFilled, Upload, Download } from '@element-plus/icons-vue';
@@ -142,6 +143,8 @@ import ImportDialog from '@/components/ImportDialog.vue';
 import ColorTag from '@/components/ColorTag.vue';
 import { businessToday } from '@/utils/date';
 import { newCreateRequestId } from '@/utils/idempotency';
+
+const { displayCustomer, customerNameHidden } = useCustomerDisplay();
 
 /** 「颜色」字段全局开关（系统配置 → 业务字段） */
 const { colorEnabled } = useFeatureFlags();

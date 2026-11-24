@@ -1,3 +1,4 @@
+import { CustomerDisplayInterceptor } from '../../common/interceptors/customer-display.interceptor';
 import {
   BadRequestException,
   Body,
@@ -41,6 +42,7 @@ import { PrintConfigService } from '../print-config/print-config.service';
  * 读权限口径（§二）：单据列表/详情用菜单权限点 `finished-stock`，
  * 结存查询是独立菜单故用 `stock-balance`（两个页面可分开授权）。
  */
+@UseInterceptors(CustomerDisplayInterceptor)
 @Controller('finished-stock')
 export class FinishedStockController {
   constructor(

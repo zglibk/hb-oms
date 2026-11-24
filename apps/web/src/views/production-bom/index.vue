@@ -14,7 +14,7 @@
         </el-form-item>
         <el-form-item label="客户">
           <el-select v-model="query.customerId" clearable filterable placeholder="全部客户" style="width: 180px">
-            <el-option v-for="c in customers" :key="c.id" :label="c.customerName" :value="c.id" />
+            <el-option v-for="c in customers" :key="c.id" :label="displayCustomer(c)" :value="c.id" />
           </el-select>
         </el-form-item>
         <el-form-item label="版本">
@@ -82,8 +82,8 @@
           </template>
         </el-table-column>
         <el-table-column label="产品名称" prop="productName" min-width="160" show-overflow-tooltip />
-        <el-table-column label="客户" prop="customerName" min-width="135" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.customerName || '—' }}</template>
+        <el-table-column :label="customerNameHidden ? '客户代码' : '客户'" prop="customerName" min-width="135" show-overflow-tooltip>
+          <template #default="{ row }">{{ displayCustomer(row) || '—' }}</template>
         </el-table-column>
         <el-table-column label="版本" width="90" align="center">
           <template #default="{ row }"><color-tag :seed="`bom-version-${row.version}`">{{ row.version }}</color-tag></template>
@@ -137,6 +137,7 @@
 </template>
 
 <script setup lang="ts">
+import { useCustomerDisplay } from '@/composables/useCustomerDisplay';
 import { onActivated, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -162,6 +163,8 @@ import AppPagination from '@/components/AppPagination.vue';
 import AppTable from '@/components/AppTable.vue';
 import ColorTag from '@/components/ColorTag.vue';
 import ImportDialog from '@/components/ImportDialog.vue';
+
+const { displayCustomer, customerNameHidden } = useCustomerDisplay();
 
 const router = useRouter();
 const loading = ref(false);

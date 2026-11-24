@@ -56,7 +56,9 @@
             {{ row.productionNo || row.orderNo || '—' }}<audit-info mode="inline" :row="row" />
           </template>
         </el-table-column>
-        <el-table-column label="客户" prop="customerName" min-width="120" class-name="col-left" show-overflow-tooltip />
+        <el-table-column :label="customerNameHidden ? '客户代码' : '客户'" prop="customerName" min-width="120" class-name="col-left" show-overflow-tooltip>
+          <template #default="{ row }">{{ displayCustomer(row) || '—' }}</template>
+        </el-table-column>
         <el-table-column label="产品代码" width="110" show-overflow-tooltip>
           <template #default="{ row }">{{ sanitizeItemCode(row.itemNo) || '—' }}</template>
         </el-table-column>
@@ -122,6 +124,7 @@
 </template>
 
 <script setup lang="ts">
+import { useCustomerDisplay } from '@/composables/useCustomerDisplay';
 import { onActivated, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { Search, Tools, InfoFilled, Download, RefreshLeft } from '@element-plus/icons-vue';
@@ -135,6 +138,8 @@ import AppPagination from '@/components/AppPagination.vue';
 import AppActions from '@/components/AppActions.vue';
 import ColorTag from '@/components/ColorTag.vue';
 import { useDefaultDateRange } from '@/composables/useDefaultDateRange';
+
+const { displayCustomer, customerNameHidden } = useCustomerDisplay();
 
 const { defaultDeliveryDateRange } = useDefaultDateRange();
 

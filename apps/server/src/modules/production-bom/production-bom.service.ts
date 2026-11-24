@@ -1,3 +1,4 @@
+import { CustomerDisplayService, orderCustomerCodeSql } from '../../common/services/customer-display.service';
 import {
   BadRequestException,
   ConflictException,
@@ -141,6 +142,7 @@ function safeFileBase(name: string): string {
 @Injectable()
 export class ProductionBomService {
   constructor(
+    private readonly customerDisplay: CustomerDisplayService,
     @InjectRepository(ProductionBom)
     private readonly bomRepo: Repository<ProductionBom>,
     @InjectRepository(ProductionBomItem)
@@ -157,6 +159,7 @@ export class ProductionBomService {
     if (query.keyword?.trim()) {
       qb.andWhere(
         `(b.drawingNo LIKE :kw OR b.productName LIKE :kw OR b.customerName LIKE :kw
+          OR ${orderCustomerCodeSql('b')} LIKE :kw
           OR EXISTS (
             SELECT 1 FROM t_production_bom_item bi
             WHERE bi.bom_id = b.id AND (bi.item_name LIKE :kw OR bi.item_code LIKE :kw)
@@ -231,7 +234,7 @@ export class ProductionBomService {
         'p.dimension',
       ]);
     if (keyword?.trim()) {
-      qb.where('(p.drawingNo LIKE :kw OR p.customerName LIKE :kw OR p.productName LIKE :kw)', {
+      qb.where(`(p.drawingNo LIKE :kw OR p.customerName LIKE :kw OR p.productName LIKE :kw OR ${orderCustomerCodeSql('p')} LIKE :kw)`, {
         kw: `%${keyword.trim()}%`,
       });
     }
@@ -501,6 +504,8 @@ export class ProductionBomService {
     if (!headerRowNo) throw new BadRequestException('未找到“生产图号”表头，请下载最新模板填写');
     const colOf = new Map<string, number>();
     ws.getRow(headerRowNo).eachCell((cell, col) => colOf.set(normalizeHeader(excelCellText(cell)), col));
+    const codeColumn = colOf.get('客户代码');
+    if (codeColumn) colOf.set('客户', codeColumn);
     // 兼容已下载的旧模板：新表头统一为「零件名称」，旧「名称」仍可回导。
     if (!colOf.has('零件名称') && colOf.has('名称')) colOf.set('零件名称', colOf.get('名称')!);
     for (const required of ['生产图号', '产品名称', '版本号', '零件名称']) {
@@ -651,6 +656,17 @@ export class ProductionBomService {
     const drawings = [...new Set(normalized.map((n) => n.data.header.drawingNo))];
     const existing = drawings.length ? await this.bomRepo.find({ where: { drawingNo: In(drawings) } }) : [];
     const existingByKey = new Map(existing.map((b) => [normalizedKey(b.drawingNo, b.version), b]));
+    if (codeColumn) {
+      const resolveCustomer = await this.customerDisplay.importResolver(normalized.map((row) => row.data.header.customerName ?? ''));
+      for (const row of normalized) {
+        const { header } = row.data;
+        try {
+          Object.assign(header, resolveCustomer(header.customerName ?? '', existingByKey.get(normalizedKey(header.drawingNo, header.version))));
+        } catch (error) {
+          errors.push(`第${row.row}行：${(error as Error).message}`);
+        }
+      }
+    }
     if (!overwrite) {
       for (const n of normalized) {
         if (existingByKey.has(normalizedKey(n.data.header.drawingNo, n.data.header.version))) {
@@ -726,14 +742,15 @@ export class ProductionBomService {
 
   async exportExcel(query: QueryProductionBomDto): Promise<Buffer> {
     const rows = await this.exportRows(query);
+    const customer = await this.customerDisplay.formatter(rows);
     const wb = createWorkbook();
     const summary = wb.addWorksheet('BOM汇总');
-    summary.addRow(IMPORT_COLUMNS.map((c) => c.header));
+    summary.addRow(IMPORT_COLUMNS.map((c) => c.header === '客户' && customer.hidden ? '客户代码' : c.header));
     for (const bom of rows) {
       bom.items.forEach((item, index) => {
         summary.addRow([
           bom.drawingNo,
-          bom.customerName ?? '',
+          customer.label(bom),
           bom.productName,
           bom.version,
           bom.preparedBy,
@@ -765,7 +782,7 @@ export class ProductionBomService {
     summary.getColumn(15).numFmt = '0.######';
 
     const usedNames = new Set<string>(['BOM汇总']);
-    for (const bom of rows) this.appendFormalSheet(wb, bom, usedNames);
+    for (const bom of rows) this.appendFormalSheet(wb, bom, usedNames, customer.label(bom), customer.hidden);
     return Buffer.from(await wb.xlsx.writeBuffer());
   }
 
@@ -775,7 +792,8 @@ export class ProductionBomService {
     const bom = rows[0];
     if (!bom) throw new NotFoundException('生产BOM不存在');
     const wb = createWorkbook();
-    this.appendFormalSheet(wb, bom, new Set<string>());
+    const customer = await this.customerDisplay.formatter(rows);
+    this.appendFormalSheet(wb, bom, new Set<string>(), customer.label(bom), customer.hidden);
     return {
       buffer: Buffer.from(await wb.xlsx.writeBuffer()),
       fileName: `${safeFileBase(`${bom.drawingNo}_${bom.version}`)}_BOM.xlsx`,
@@ -786,6 +804,8 @@ export class ProductionBomService {
     wb: ExcelJS.Workbook,
     bom: ProductionBom & { items: ProductionBomItem[] },
     usedNames: Set<string>,
+    customerLabel: string,
+    customerNameHidden: boolean,
   ) {
     const base = safeSheetBase(`${bom.drawingNo}_${bom.version}`).slice(0, 31);
     let name = base;
@@ -801,7 +821,7 @@ export class ProductionBomService {
       { width: 11 }, { width: 8 }, { width: 11 }, { width: 11 },
       { width: 12 }, { width: 13 }, { width: 11 }, { width: 15 }, { width: 20 },
     ];
-    const title = `${bom.customerName ?? ''}${bom.productName}BOM物料清单`;
+    const title = `${customerLabel}${bom.productName}BOM物料清单`;
     ws.mergeCells('A1:M1');
     ws.getCell('A1').value = title;
     ws.getCell('A1').font = { name: '微软雅黑', size: 18, bold: true, color: { argb: 'FF1F2937' } };
@@ -813,9 +833,9 @@ export class ProductionBomService {
     ws.mergeCells('C2:F2');
     ws.getCell('C2').value = bom.drawingNo;
     ws.mergeCells('G2:H2');
-    ws.getCell('G2').value = '客户名称：';
+    ws.getCell('G2').value = customerNameHidden ? '客户代码：' : '客户名称：';
     ws.mergeCells('I2:M2');
-    ws.getCell('I2').value = bom.customerName ?? '';
+    ws.getCell('I2').value = customerLabel;
     ['A2', 'G2'].forEach((ref) => {
       ws.getCell(ref).font = { name: '等线', size: 11, bold: true };
       ws.getCell(ref).alignment = { horizontal: 'right', vertical: 'middle' };

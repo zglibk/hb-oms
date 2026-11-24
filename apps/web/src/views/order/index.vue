@@ -166,7 +166,9 @@
         <el-table-column label="生产单号" prop="productionNo" width="95" show-overflow-tooltip>
           <template #default="{ row }">{{ row.productionNo || '—' }}</template>
         </el-table-column>
-        <el-table-column label="客户" prop="customerName" min-width="90" class-name="col-left" show-overflow-tooltip />
+        <el-table-column :label="customerNameHidden ? '客户代码' : '客户'" prop="customerName" min-width="90" class-name="col-left" show-overflow-tooltip>
+          <template #default="{ row }">{{ displayCustomer(row) || '—' }}</template>
+        </el-table-column>
         <el-table-column label="产品名称" min-width="110" class-name="col-left" show-overflow-tooltip>
           <template #default="{ row }">{{ joinProducts(row, (p) => p.productName ?? '') }}</template>
         </el-table-column>
@@ -253,6 +255,7 @@
 </template>
 
 <script setup lang="ts">
+import { useCustomerDisplay } from '@/composables/useCustomerDisplay';
 import { computed, onActivated, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
@@ -295,6 +298,8 @@ import ColorTag from '@/components/ColorTag.vue';
 import FilterMoreToggle from '@/components/FilterMoreToggle.vue';
 import { businessToday } from '@/utils/date';
 import { useDefaultDateRange } from '@/composables/useDefaultDateRange';
+
+const { displayCustomer, customerNameHidden } = useCustomerDisplay();
 
 /** 业务字段全局开关（系统配置 → 业务字段） */
 const { customerDrawingNoEnabled, productRequirementEnabled } = useFeatureFlags();

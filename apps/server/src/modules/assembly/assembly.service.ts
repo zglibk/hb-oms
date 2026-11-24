@@ -1,3 +1,4 @@
+import { CustomerDisplayService, orderCustomerCodeSql } from '../../common/services/customer-display.service';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, Repository } from 'typeorm';
@@ -104,6 +105,7 @@ export interface AssemblyGroupRow {
 @Injectable()
 export class AssemblyService {
   constructor(
+    private readonly customerDisplay: CustomerDisplayService,
     @InjectRepository(AssemblyBatch) private readonly batchRepo: Repository<AssemblyBatch>,
     private readonly dataSource: DataSource,
     // 装配锚产品行，故读产品级快照（部件组级快照留给外发用）
@@ -131,9 +133,9 @@ export class AssemblyService {
 
     if (query.keyword) {
       where.push(`(o.order_no LIKE ? OR o.customer_name LIKE ? OR o.production_no LIKE ?
-                   OR p.item_no LIKE ? OR p.material_code LIKE ?)`);
+                   OR p.item_no LIKE ? OR p.material_code LIKE ? OR ${orderCustomerCodeSql()} LIKE ?)`);
       const kw = `%${query.keyword}%`;
-      params.push(kw, kw, kw, kw, kw);
+      params.push(kw, kw, kw, kw, kw, kw);
     }
     if (query.workshop) {
       // 车间只存在于装配批次（订单环节不再安排计划车间），故只匹配批次实际车间
@@ -582,10 +584,12 @@ export class AssemblyService {
     const wb = createWorkbook();
 
     /* ---------- Sheet1：装配汇总（一行一个产品） ---------- */
+    const customer = await this.customerDisplay.formatter(all.list);
+    const customerHeader = customer.hidden ? '客户代码' : '客户';
     const ws = wb.addWorksheet('装配汇总');
     ws.columns = [
       { header: '订单编号' },
-      { header: '客户' },
+      { header: customerHeader },
       { header: '产品代码' },
       { header: '产品名称' },
       { header: '规格' },
@@ -606,7 +610,7 @@ export class AssemblyService {
     for (const r of all.list) {
       ws.addRow([
         r.productionNo || r.orderNo || '',
-        r.customerName || '',
+        customer.label(r),
         sanitizeItemCode(r.itemNo),
         r.productName || '',
         r.dimensionText || '',
@@ -642,7 +646,7 @@ export class AssemblyService {
     const wsB = wb.addWorksheet('装配批次明细');
     wsB.columns = [
       { header: '订单编号' },
-      { header: '客户' },
+      { header: customerHeader },
       { header: '产品代码' },
       { header: '产品名称' },
       { header: '规格' },
@@ -661,7 +665,7 @@ export class AssemblyService {
       const p = productMap.get(b.orderProductId);
       wsB.addRow([
         p?.productionNo || p?.orderNo || '',
-        p?.customerName || '',
+        p ? customer.label(p) : '',
         sanitizeItemCode(p?.itemNo),
         p?.productName || '',
         p?.dimensionText || '',

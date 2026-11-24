@@ -31,6 +31,7 @@ export interface ProductionBomRow {
   drawingNo: string;
   customerId: number | null;
   customerName: string | null;
+  customerCode?: string | null;
   productName: string;
   version: string;
   preparedBy: string;
@@ -60,6 +61,7 @@ export interface ProcessBomOption {
   drawingNo: string;
   customerId: number | null;
   customerName: string | null;
+  customerCode?: string | null;
   productName: string | null;
   dimension: string | null;
 }

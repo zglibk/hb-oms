@@ -12,6 +12,7 @@ import { OrderReferenceLockService } from './services/order-reference-lock.servi
 import { Department } from '../modules/system/entities/department.entity';
 import { OperationLog } from '../modules/system/entities/operation-log.entity';
 import { SystemConfigModule } from '../modules/system-config/system-config.module';
+import { CustomerDisplayService } from './services/customer-display.service';
 
 /**
  * 全局通用能力：数据权限、采番、操作日志写入、订单侧快照、打印页转 PDF。
@@ -30,6 +31,7 @@ import { SystemConfigModule } from '../modules/system-config/system-config.modul
 @Module({
   imports: [TypeOrmModule.forFeature([Department, OperationLog]), SystemConfigModule],
   providers: [
+    CustomerDisplayService,
     DataScopeService,
     NumberGeneratorService,
     OperationLogWriterService,
@@ -41,6 +43,7 @@ import { SystemConfigModule } from '../modules/system-config/system-config.modul
     OrderReferenceLockService,
   ],
   exports: [
+    CustomerDisplayService,
     DataScopeService,
     NumberGeneratorService,
     OperationLogWriterService,

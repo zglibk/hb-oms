@@ -1,3 +1,4 @@
+import { CustomerDisplayInterceptor } from '../../common/interceptors/customer-display.interceptor';
 import {
   Body,
   Controller,
@@ -168,6 +169,7 @@ export class SystemConfigController {
   }
 
   /** 预览订单创建日期范围内的试单与关联单据。 */
+  @UseInterceptors(CustomerDisplayInterceptor)
   @Post('cleanup/preview')
   @RequirePermissions('config:cleanup')
   previewCleanup(@Body() dto: PreviewBusinessCleanupDto, @CurrentUser() user: CurrentUserPayload) {

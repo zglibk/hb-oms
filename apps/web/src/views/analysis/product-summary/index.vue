@@ -21,7 +21,7 @@
                 @visible-change="(v: boolean) => v && resetCustomerFilter()"
               >
                 <!-- 主数据允许同名客户（不同编码），右侧带出编码便于区分 -->
-                <el-option v-for="c in customerOptions" :key="c.id" :label="c.customerName" :value="c.customerName">
+                <el-option v-for="c in customerOptions" :key="c.id" :label="displayCustomer(c)" :value="customerNameHidden ? c.customerCode : c.customerName">
                   <span>{{ c.customerName }}</span>
                   <!-- 内联样式：下拉面板 teleport 到 body，scoped 类选择器够不到 -->
                   <span style="float: right; margin-left: 16px; font-size: 12px; color: var(--el-text-color-secondary)">{{ c.customerCode }}</span>
@@ -132,7 +132,7 @@
                         <tr v-for="o in row.orders" :key="o.orderProductId">
                           <td class="lg-c">{{ o.orderDate || '—' }}</td>
                           <td>{{ o.productionNo || o.orderNo || '—' }}</td>
-                          <td class="lg-memo" :title="o.customerName || ''">{{ o.customerName || '—' }}</td>
+                          <td class="lg-memo" :title="displayCustomer(o)">{{ displayCustomer(o) || '—' }}</td>
                           <td class="lg-c">{{ o.qtyPcs }}</td>
                           <td class="lg-c"><span class="num-ok">{{ o.inQty }}</span></td>
                           <td class="lg-c">{{ o.outQty }}</td>
@@ -154,7 +154,7 @@
             </el-table-column>
             <el-table-column label="客户" width="112" align="left" header-align="center" class-name="col-left" show-overflow-tooltip>
               <template #default="{ row }">
-                <span :title="row.customers.join('、')">{{ customersText(row.customers) }}</span>
+                <span :title="summaryCustomers(row).join('、')">{{ customersText(summaryCustomers(row)) }}</span>
               </template>
             </el-table-column>
             <el-table-column label="产品代码" width="104" class-name="col-left" show-overflow-tooltip>
@@ -236,7 +236,7 @@
                 @visible-change="(v: boolean) => v && resetCustomerFilter()"
               >
                 <!-- 主数据允许同名客户（不同编码），右侧带出编码便于区分 -->
-                <el-option v-for="c in customerOptions" :key="c.id" :label="c.customerName" :value="c.customerName">
+                <el-option v-for="c in customerOptions" :key="c.id" :label="displayCustomer(c)" :value="customerNameHidden ? c.customerCode : c.customerName">
                   <span>{{ c.customerName }}</span>
                   <!-- 内联样式：下拉面板 teleport 到 body，scoped 类选择器够不到 -->
                   <span style="float: right; margin-left: 16px; font-size: 12px; color: var(--el-text-color-secondary)">{{ c.customerCode }}</span>
@@ -343,7 +343,7 @@
                             <color-tag v-if="f.color" :seed="f.color">{{ f.color }}</color-tag>
                             <span v-else>—</span>
                           </td>
-                          <td class="lg-memo" :title="f.customerName || ''">{{ f.customerName || '—' }}</td>
+                          <td class="lg-memo" :title="displayCustomer(f)">{{ displayCustomer(f) || '—' }}</td>
                           <td>{{ f.productionNo || '—' }}</td>
                           <td>{{ f.originDocNo || '—' }}</td>
                           <td class="lg-c">
@@ -360,7 +360,7 @@
             </el-table-column>
             <el-table-column label="客户" width="112" align="left" header-align="center" class-name="col-left" show-overflow-tooltip>
               <template #default="{ row }">
-                <span :title="row.customers.join('、')">{{ customersText(row.customers) }}</span>
+                <span :title="summaryCustomers(row).join('、')">{{ customersText(summaryCustomers(row)) }}</span>
               </template>
             </el-table-column>
             <el-table-column label="产品代码" width="104" class-name="col-left" show-overflow-tooltip>
@@ -460,6 +460,9 @@ import FilterMoreToggle from '@/components/FilterMoreToggle.vue';
 import ColorTag from '@/components/ColorTag.vue';
 import { recentSixNaturalMonthRange } from '@/utils/date';
 import { useDefaultDateRange } from '@/composables/useDefaultDateRange';
+import { useCustomerDisplay } from '@/composables/useCustomerDisplay';
+
+const { displayCustomer, customerNameHidden } = useCustomerDisplay();
 
 /** 「颜色」字段全局开关（展示开关；聚合键恒含颜色，与开关无关） */
 const { colorEnabled } = useFeatureFlags();
@@ -524,7 +527,8 @@ const summaryMoreCount = computed(
 function summaryFilters() {
   return {
     keyword: sQuery.keyword || undefined,
-    customerName: sQuery.customerName,
+    customerName: customerNameHidden.value ? undefined : sQuery.customerName,
+    customerCode: customerNameHidden.value ? sQuery.customerName : undefined,
     surfaceType: sQuery.surfaceType,
     productType: sQuery.productType,
     orderStatus: sQuery.orderStatus,
@@ -593,7 +597,8 @@ function periodFilters() {
     from: periodRange.value[0],
     to: periodRange.value[1],
     keyword: pQuery.keyword || undefined,
-    customerName: pQuery.customerName,
+    customerName: customerNameHidden.value ? undefined : pQuery.customerName,
+    customerCode: customerNameHidden.value ? pQuery.customerName : undefined,
     surfaceType: pQuery.surfaceType,
   };
 }
@@ -671,6 +676,21 @@ const onExportPeriod = () => {
 };
 
 /* ===== 展示辅助 ===== */
+watch(customerNameHidden, () => {
+  sQuery.customerName = undefined;
+  pQuery.customerName = undefined;
+});
+
+function summaryCustomers(row: {
+  customers: string[];
+  orders?: Array<{ customerName: string | null; customerCode?: string | null }>;
+  customerReferences?: Array<{ customerName: string | null; customerCode?: string | null }>;
+}) {
+  return customerNameHidden.value
+    ? [...new Set((row.orders ?? row.customerReferences ?? []).map(displayCustomer).filter(Boolean))]
+    : row.customers;
+}
+
 /** 客户列：前 2 个 + 「+N」，全量看悬浮 title（需求④不用展开就有答案） */
 function customersText(customers: string[]): string {
   if (!customers.length) return '—';

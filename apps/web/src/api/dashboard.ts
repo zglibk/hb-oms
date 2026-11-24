@@ -18,6 +18,7 @@ export interface DashboardOwedRow {
   orderId: number;
   orderNo: string | null;
   customerName: string | null;
+  customerCode?: string | null;
   salesman: string | null;
   merchandiser: string | null;
   productionNo: string | null;

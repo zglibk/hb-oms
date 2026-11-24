@@ -325,7 +325,9 @@
               @mouseenter="owedScroll.pause()"
               @mouseleave="owedScroll.resume()"
             >
-              <el-table-column label="客户" prop="customerName" min-width="68" show-overflow-tooltip />
+              <el-table-column :label="customerNameHidden ? '客户代码' : '客户'" prop="customerName" min-width="68" show-overflow-tooltip>
+                <template #default="{ row }">{{ displayCustomer(row) || '—' }}</template>
+              </el-table-column>
               <el-table-column label="订单编号" min-width="84" show-overflow-tooltip>
                 <template #default="{ row }">{{ row.productionNo || row.orderNo || '—' }}</template>
               </el-table-column>
@@ -492,6 +494,7 @@
 </template>
 
 <script setup lang="ts">
+import { useCustomerDisplay } from '@/composables/useCustomerDisplay';
 import { computed, nextTick, onActivated, onMounted, onUnmounted, ref, watch, type Component } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
@@ -553,6 +556,8 @@ import {
   formatBusinessDate,
   formatDateTime,
 } from '@/utils/date';
+
+const { displayCustomer, customerNameHidden } = useCustomerDisplay();
 
 const router = useRouter();
 const userStore = useUserStore();

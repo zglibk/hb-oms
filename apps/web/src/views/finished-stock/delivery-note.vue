@@ -102,7 +102,7 @@ async function init() {
     const [res, profile] = await Promise.all([
       isDullStock.value ? getDullStockDeliveryNote(id) : getDeliveryNote(id),
       getRuntimePrintProfile('delivery_note', requestedProfileId, requestedVersion),
-      featureStore.loaded ? Promise.resolve() : featureStore.load(),
+      featureStore.load(),
     ]);
     note.value = res;
     runtime.value = profile;

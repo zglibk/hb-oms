@@ -133,7 +133,7 @@
           </template>
         </el-table-column>
         <el-table-column label="客户" width="100" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.customerName || '—' }}</template>
+          <template #default="{ row }">{{ displayCustomer(row) || '—' }}</template>
         </el-table-column>
         <el-table-column label="产品代码" width="100" show-overflow-tooltip>
           <template #default="{ row }">{{ row.itemNo || '—' }}</template>
@@ -296,10 +296,19 @@
           <el-col :span="12">
             <el-form-item label="客户">
               <el-select
-                v-model="form.customerName" filterable allow-create default-first-option
+                v-model="customerPick" filterable allow-create default-first-option
                 clearable placeholder="选填，可选择或直接输入" style="width: 100%"
+                popper-class="dull-stock-customer-options"
+                :filter-method="filterCustomers"
+                @change="onCustomerPick"
+                @visible-change="(open: boolean) => { if (!open) filterCustomers(''); }"
               >
-                <el-option v-for="c in customers" :key="c.id" :label="c.customerName" :value="c.customerName" />
+                <template #header>
+                  <div class="dull-stock-customer-option"><strong>客户代码</strong><strong>客户名称</strong></div>
+                </template>
+                <el-option v-for="c in customerOptions" :key="c.id" :label="displayCustomer(c)" :value="c.id">
+                  <div class="dull-stock-customer-option"><span>{{ c.customerCode }}</span><span>{{ c.customerName }}</span></div>
+                </el-option>
               </el-select>
             </el-form-item>
           </el-col>
@@ -490,6 +499,7 @@ import {
 import ImportDialog from '@/components/ImportDialog.vue';
 import { useExcelExport } from '@/composables/useExcelExport';
 import { useDebouncedSearch } from '@/composables/useDebouncedSearch';
+import { useCustomerDisplay } from '@/composables/useCustomerDisplay';
 import { getAllCustomers, type CustomerItem } from '@/api/customer';
 import {
   SIDE_OPTIONS,
@@ -572,6 +582,22 @@ const dictLabel = (dict: Array<{ label: string; value: string }>, v: string) =>
   dict.find((d) => d.value === v)?.label || v || '—';
 
 const customers = ref<CustomerItem[]>([]);
+const { displayCustomer } = useCustomerDisplay(true);
+const customerKeyword = ref('');
+const customerOptions = computed(() => customers.value.filter((customer) =>
+  [customer.customerCode, customer.customerName].some((text) => text.toLowerCase().includes(customerKeyword.value)),
+));
+const customerPick = ref<number | string>('');
+
+function filterCustomers(query: string) {
+  customerKeyword.value = query.trim().toLowerCase();
+}
+
+function onCustomerPick(value: number | string | undefined) {
+  const selected = typeof value === 'number' ? customers.value.find((customer) => customer.id === value) : undefined;
+  form.customerId = selected?.id ?? null;
+  form.customerName = selected?.customerName ?? (typeof value === 'string' ? value.trim() : '');
+}
 getAllCustomers().then((rows) => (customers.value = rows));
 
 async function load() {
@@ -736,6 +762,7 @@ const form = reactive({
   itemNo: '',
   productName: '',
   customerName: '',
+  customerId: null as number | null,
   productionNo: '',
   productTypes: [] as string[],
   railSection: '' as string | undefined,
@@ -801,6 +828,10 @@ function openForm(row?: DullStockRow) {
   form.itemNo = row?.itemNo ?? '';
   form.productName = row?.productName ?? '';
   form.customerName = row?.customerName ?? '';
+  form.customerId = row?.customerId ?? null;
+  customerPick.value = customers.value.some((customer) => customer.id === form.customerId)
+    ? form.customerId!
+    : row ? displayCustomer(row) : '';
   form.productionNo = row?.productionNo ?? '';
   form.productTypes = parseProductTypes(row?.productType ?? '');
   form.railSection = row?.railSection ?? '';
@@ -829,6 +860,7 @@ async function onSubmitForm() {
       itemNo: form.itemNo.trim(),
       productName: form.productName?.trim() || undefined,
       customerName: form.customerName?.trim() || undefined,
+      customerId: form.customerId,
       productionNo: form.productionNo?.trim() || undefined,
       // 组合串必须规范化后再传，否则「普通,自锁」与「自锁,普通」在筛选与型号上表现不一致
       productType: normalizeProductTypes(form.productTypes),
@@ -922,6 +954,14 @@ async function onSubmitFlow() {
   }
 }
 </script>
+
+<style>
+.dull-stock-customer-options .dull-stock-customer-option {
+  display: grid;
+  grid-template-columns: minmax(110px, 1fr) minmax(140px, 2fr);
+  gap: 12px;
+}
+</style>
 
 <script lang="ts">
 export default { name: 'DullStock' };

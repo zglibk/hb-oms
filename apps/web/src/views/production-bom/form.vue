@@ -36,7 +36,7 @@
               >
                 <el-option v-for="p in processOptions" :key="p.id" :label="p.drawingNo" :value="p.drawingNo">
                   <span class="option-main">{{ p.drawingNo }}</span>
-                  <span class="option-sub">{{ p.customerName || '—' }} · {{ p.productName || '—' }}</span>
+                  <span class="option-sub">{{ displayCustomer(p) || '—' }} · {{ p.productName || '—' }}</span>
                 </el-option>
               </el-select>
             </el-form-item>
@@ -56,7 +56,10 @@
                 @change="onCustomerChange"
                 @visible-change="(visible: boolean) => visible && resetCustomerFilter()"
               >
-                <el-option v-for="c in customerOptions" :key="c.id" :label="c.customerName" :value="c.id">
+                <template #label="{ label, value }">
+                  {{ typeof value === 'number' ? label : displayCustomer({ customerName: form.customerName, customerCode: customerCodeSnapshot }) }}
+                </template>
+                <el-option v-for="c in customerOptions" :key="c.id" :label="displayCustomer(c)" :value="c.id">
                   <span class="opt-name">{{ c.customerName }}</span>
                   <span class="opt-code">{{ c.customerCode || '无代码' }}</span>
                 </el-option>
@@ -221,6 +224,7 @@
 </template>
 
 <script setup lang="ts">
+import { useCustomerDisplay } from '@/composables/useCustomerDisplay';
 import { computed, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, type FormInstance } from 'element-plus';
@@ -244,6 +248,8 @@ import { loadDict } from '@/composables/useDict';
 import { businessToday, formatDateTime } from '@/utils/date';
 import AppTable from '@/components/AppTable.vue';
 import ColorTag from '@/components/ColorTag.vue';
+
+const { displayCustomer } = useCustomerDisplay();
 
 interface EditableBomItem extends ProductionBomItem {
   _key: number;
@@ -312,6 +318,7 @@ const surfaceOptions = ref<string[]>([]);
 const customers = ref<CustomerItem[]>([]);
 const customerOptions = ref<CustomerItem[]>([]);
 const customerPick = ref<number | string>('');
+const customerCodeSnapshot = ref<string | null>(null);
 const suppliers = ref<SupplierOption[]>([]);
 
 function resetCustomerFilter() {
@@ -324,6 +331,7 @@ function filterCustomers(value: string) {
     : customers.value;
 }
 function onCustomerChange(value: number | string) {
+  customerCodeSnapshot.value = null;
   if (typeof value === 'number') {
     const hit = customers.value.find((c) => c.id === value);
     form.customerId = hit?.id ?? null;
@@ -359,6 +367,7 @@ function onDrawingChange(value: string) {
   linkedDrawingNo.value = hit.drawingNo;
   form.customerId = hit.customerId;
   form.customerName = hit.customerName || '';
+  customerCodeSnapshot.value = hit.customerCode ?? null;
   form.productName = hit.productName || form.productName;
   customerPick.value = hit.customerId && customers.value.some((c) => c.id === hit.customerId)
     ? hit.customerId
@@ -464,6 +473,7 @@ async function init() {
     surfaceOptions.value = surfaces.map((row) => row.dictLabel);
     if (editId.value) {
       const detail = await getProductionBomDetail(editId.value);
+      customerCodeSnapshot.value = detail.customerCode ?? null;
       Object.assign(form, {
         processInfoId: detail.processInfoId,
         drawingNo: detail.drawingNo,

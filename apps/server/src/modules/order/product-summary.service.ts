@@ -1,3 +1,4 @@
+import { CustomerDisplayService, orderCustomerCodeSql } from '../../common/services/customer-display.service';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import {
@@ -103,6 +104,7 @@ export interface ProductSummaryRow {
 
 /** Tab2 展开行：期间内逐笔已确认单据 */
 export interface PeriodFlowRow {
+  orderProductId: number;
   docNo: string | null;
   docDate: string | null;
   bizType: string | null;
@@ -133,6 +135,7 @@ export interface PeriodSummaryRow {
   surfaceType: string | null;
   color: string | null;
   customers: string[];
+  customerReferences: Array<{ orderProductId: number; customerName: string | null }>;
   opening: number;
   periodIn: number;
   periodOut: number;
@@ -143,6 +146,7 @@ export interface PeriodSummaryRow {
 @Injectable()
 export class ProductSummaryService {
   constructor(
+    private readonly customerDisplay: CustomerDisplayService,
     private readonly dataSource: DataSource,
     private readonly ledgerService: OrderLedgerService,
     // 导出文件由服务端生成，颜色列显隐/规格单位要自己读一次开关
@@ -158,6 +162,7 @@ export class ProductSummaryService {
     const { list, total } = await this.ledgerService.findLedger({
       keyword: query.keyword,
       customerName: query.customerName,
+      customerCode: query.customerCode,
       surfaceType: query.surfaceType,
       productType: query.productType,
       orderDateFrom: query.orderDateFrom,
@@ -363,7 +368,10 @@ export class ProductSummaryService {
       'o.status <> ?',
     ];
     const prodParams: Array<string | number> = [...pids, ORDER_STATUS.CANCELLED];
-    if (query.customerName) {
+    if (query.customerCode) {
+      prodWhere.push(`${orderCustomerCodeSql()} = ?`);
+      prodParams.push(query.customerCode);
+    } else if (query.customerName) {
       prodWhere.push('o.customer_name = ?');
       prodParams.push(query.customerName);
     }
@@ -373,11 +381,11 @@ export class ProductSummaryService {
     }
     if (query.keyword) {
       prodWhere.push(`(p.item_no LIKE ? OR p.product_name LIKE ? OR o.production_no LIKE ? OR o.order_no LIKE ?
-                       OR o.customer_name LIKE ?
+                       OR o.customer_name LIKE ? OR ${orderCustomerCodeSql()} LIKE ?
                        OR EXISTS (SELECT 1 FROM t_order_part_group g2
                                    WHERE g2.order_product_id = p.id AND g2.product_model LIKE ?))`);
       const kw = `%${query.keyword}%`;
-      prodParams.push(kw, kw, kw, kw, kw, kw);
+      prodParams.push(kw, kw, kw, kw, kw, kw, kw);
     }
     const prodRows: any[] = await this.dataSource.query(
       `SELECT p.id AS pid, p.item_no AS itemNo, p.product_name AS productName,
@@ -469,6 +477,7 @@ export class ProductSummaryService {
           surfaceType: p.surfaceType ?? null,
           color: p.color ?? null,
           customers: [],
+          customerReferences: [],
           opening: 0,
           periodIn: 0,
           periodOut: 0,
@@ -483,6 +492,7 @@ export class ProductSummaryService {
       row.periodOut += flow.periodOut;
       if (!row.itemNo && p.itemNo) row.itemNo = p.itemNo;
       if (!row.productName && p.productName) row.productName = p.productName;
+      row.customerReferences.push({ orderProductId: pid, customerName: p.customerName ?? null });
       if (p.customerName && !row.customers.includes(p.customerName)) {
         row.customers.push(p.customerName);
       }
@@ -544,6 +554,7 @@ export class ProductSummaryService {
           quantity: Number(d.quantity) || 0,
           side: d.side ?? '',
           originDocNo: d.originDocNo ?? null,
+          orderProductId: pid,
           customerName: info?.customerName ?? null,
           productionNo: info?.productionNo || info?.orderNo || null,
           surfaceType: info?.surfaceType ?? null,
@@ -582,11 +593,13 @@ export class ProductSummaryService {
     const wb = createWorkbook();
 
     /* ---------- Sheet1：产品汇总（一行 = 一种相同产品） ---------- */
+    const customer = await this.customerDisplay.formatter(list.flatMap((row) => row.orders));
+    const customerHeader = customer.hidden ? '客户代码' : '客户';
     const ws = wb.addWorksheet('产品汇总');
     const columns: Array<{ header: string }> = [
       // 首列序号：车间手工表的习惯格式，打印出来逐行核对要念行号
       { header: '序号' },
-      { header: '客户' },
+      { header: customerHeader },
       { header: '产品代码' },
       { header: '产品名称' },
       { header: dimHeader },
@@ -606,7 +619,7 @@ export class ProductSummaryService {
     list.forEach((r, i) => {
       ws.addRow([
         i + 1,
-        r.customers.join('、'),
+        customer.hidden ? [...new Set(r.orders.map(customer.label).filter(Boolean))].join('、') : r.customers.join('、'),
         r.itemNo ?? '',
         r.productName ?? '',
         dimCell(r),
@@ -630,7 +643,7 @@ export class ProductSummaryService {
       if (i >= 0) cells[i] = v;
     };
     cells[0] = '合计';
-    put('客户', `${summary.kinds} 款产品`);
+    put(customerHeader, `${summary.kinds} 款产品`);
     put('订单总数(支)', summary.totalQty);
     put('累计入库', summary.totalIn);
     put('成品欠数', summary.totalProductionOwed);
@@ -649,7 +662,7 @@ export class ProductSummaryService {
     const wsB = wb.addWorksheet('订单明细');
     const colsB: Array<{ header: string }> = [
       { header: '序号' },
-      { header: '客户' },
+      { header: customerHeader },
       { header: '产品代码' },
       { header: '产品名称' },
       { header: dimHeader },
@@ -674,7 +687,7 @@ export class ProductSummaryService {
         seqB += 1;
         wsB.addRow([
           seqB,
-          o.customerName ?? '',
+          customer.label(o),
           r.itemNo ?? '',
           r.productName ?? '',
           dimCell(r),
@@ -727,10 +740,12 @@ export class ProductSummaryService {
     const wb = createWorkbook();
 
     /* ---------- Sheet1：出入库汇总（期初 → 期间入 → 期间出 → 期末） ---------- */
+    const customer = await this.customerDisplay.formatter(list.flatMap((row) => [...row.customerReferences, ...row.flows]));
+    const customerHeader = customer.hidden ? '客户代码' : '客户';
     const ws = wb.addWorksheet('出入库汇总');
     const columns: Array<{ header: string }> = [
       { header: '序号' },
-      { header: '客户' },
+      { header: customerHeader },
       { header: '产品代码' },
       { header: '产品名称' },
       { header: dimHeader },
@@ -747,7 +762,7 @@ export class ProductSummaryService {
     list.forEach((r, i) => {
       ws.addRow([
         i + 1,
-        r.customers.join('、'),
+        customer.hidden ? [...new Set(r.customerReferences.map(customer.label).filter(Boolean))].join('、') : r.customers.join('、'),
         r.itemNo ?? '',
         r.productName ?? '',
         dimCell(r),
@@ -767,7 +782,7 @@ export class ProductSummaryService {
       if (i >= 0) cells[i] = v;
     };
     cells[0] = '合计';
-    put('客户', `${summary.kinds} 款产品`);
+    put(customerHeader, `${summary.kinds} 款产品`);
     put('期初结存', summary.totalOpening);
     put('期间入库', summary.totalIn);
     put('期间出库', summary.totalOut);
@@ -784,7 +799,7 @@ export class ProductSummaryService {
     const wsB = wb.addWorksheet('出入库明细');
     const colsB: Array<{ header: string }> = [
       { header: '序号' },
-      { header: '客户' },
+      { header: customerHeader },
       { header: '产品代码' },
       { header: '产品名称' },
       { header: dimHeader },
@@ -807,7 +822,7 @@ export class ProductSummaryService {
         seqB += 1;
         wsB.addRow([
           seqB,
-          f.customerName ?? '',
+          customer.label(f),
           r.itemNo ?? '',
           r.productName ?? '',
           dimCell(r),

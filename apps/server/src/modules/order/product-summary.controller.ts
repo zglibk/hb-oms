@@ -1,4 +1,5 @@
-import { Controller, Get, Query, Res } from '@nestjs/common';
+import { CustomerDisplayInterceptor } from '../../common/interceptors/customer-display.interceptor';
+import { Controller, Get, Query, Res, UseInterceptors } from '@nestjs/common';
 import type { Response } from 'express';
 import { ProductSummaryService } from './product-summary.service';
 import { QueryPeriodSummaryDto, QueryProductSummaryDto } from './dto/product-summary.dto';
@@ -11,6 +12,7 @@ import { sendXlsx } from '../../common/utils/excel-response.util';
  * 页面读权限 = 菜单权限点 `product-summary`（§2.1）；全部只读查询，
  * 按 §4.3 不标 @OperationLog。独立路径、无 `:id` 参数路由，不存在吞路由问题。
  */
+@UseInterceptors(CustomerDisplayInterceptor)
 @Controller('product-summary')
 export class ProductSummaryController {
   constructor(private readonly service: ProductSummaryService) {}

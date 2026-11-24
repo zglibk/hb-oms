@@ -1,10 +1,12 @@
-import { Body, Controller, Post } from '@nestjs/common';
+import { CustomerDisplayInterceptor } from '../../common/interceptors/customer-display.interceptor';
+import { Body, Controller, Post, UseInterceptors } from '@nestjs/common';
 import { OpeningService } from './opening.service';
 import { OpeningFinishedDto, OpeningPartDto } from './dto/opening.dto';
 import { RequirePermissions } from '../../common/decorators/permissions.decorator';
 import { OperationLog } from '../../common/decorators/operation-log.decorator';
 import { CurrentUser, CurrentUserPayload } from '../../common/decorators/current-user.decorator';
 
+@UseInterceptors(CustomerDisplayInterceptor)
 @Controller('opening')
 export class OpeningController {
   constructor(private readonly service: OpeningService) {}

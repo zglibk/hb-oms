@@ -41,13 +41,16 @@ export class DullStock {
   })
   productName: string;
 
+  @Column({ name: 'customer_id', type: 'int', nullable: true, comment: '选择客户档案时记录的客户ID，历史或手填客户可为空' })
+  customerId: number | null;
+
   @Index('idx_customer')
   @Column({
     name: 'customer_name',
     type: 'varchar',
     length: 128,
     default: '',
-    comment: '客户名称（可选来源快照；不明确可为空；不关联 t_customer，主数据改名不回写）',
+    comment: '客户名称快照，可手填或留空，主数据改名不回写',
   })
   customerName: string;
 

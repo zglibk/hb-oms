@@ -10,6 +10,7 @@ export interface FinishedItemRow {
   orderProductId: number;
   orderNo: string | null;
   customerName: string | null;
+  customerCode?: string | null;
   productionNo: string | null;
   itemNo: string | null;
   productName: string | null;
@@ -72,6 +73,7 @@ export interface BalanceRow {
   orderProductId: number;
   orderNo: string | null;
   customerName: string | null;
+  customerCode?: string | null;
   productionNo: string | null;
   itemNo: string;
   productName: string;
@@ -114,6 +116,7 @@ export interface StockGroupOption {
   orderId: number;
   orderNo: string | null;
   customerName: string | null;
+  customerCode?: string | null;
   productionNo: string | null;
   itemNo: string | null;
   productModel: string | null;
@@ -378,6 +381,7 @@ export interface DeliveryNote {
   creatorName: string;
   customerName: string;
   customerCode: string;
+  customerCodeLabels?: string[];
   customerPhone: string;
   customerAddress: string;
   /** 客户绑定的模板编码；空串 = 取系统配置的全局默认 */
