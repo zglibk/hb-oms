@@ -182,6 +182,7 @@ export class SystemConfigController {
     return this.businessCleanup.preview(dto, user.id);
   }
 
+  @UseInterceptors(CustomerDisplayInterceptor)
   @Post('cleanup/conflicts')
   @Header('Cache-Control', 'no-store')
   @RequirePermissions('config:cleanup')

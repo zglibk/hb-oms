@@ -21,12 +21,24 @@
       </el-alert>
       <template v-else-if="total">
         <AppTable :data="rows" :page="page" :page-size="pageSize" aria-label="冲突明细清单">
-          <el-table-column label="类型" prop="category" min-width="112" show-overflow-tooltip />
-          <el-table-column label="保留订单号" prop="orderNo" min-width="137" show-overflow-tooltip />
-          <el-table-column label="单据号" prop="docNo" min-width="138" show-overflow-tooltip />
-          <el-table-column label="关联原单" prop="originDocNo" min-width="138" show-overflow-tooltip />
-          <el-table-column label="范围外订单号" prop="outsideOrderNo" min-width="137" show-overflow-tooltip />
-          <el-table-column label="原因" prop="reason" min-width="285" align="left" show-overflow-tooltip />
+          <el-table-column label="类型" prop="category" min-width="100" show-overflow-tooltip />
+          <el-table-column label="单据号" prop="docNo" min-width="128" show-overflow-tooltip />
+          <el-table-column label="关联原单" prop="originDocNo" min-width="128" show-overflow-tooltip />
+          <el-table-column v-for="group in orderGroups" :key="group.detail" :label="group.label">
+            <el-table-column label="订单号" :prop="group.number" min-width="122" show-overflow-tooltip>
+              <template #default="{ row }">{{ row[group.number] || '—' }}</template>
+            </el-table-column>
+            <el-table-column label="生产单号" min-width="106" show-overflow-tooltip>
+              <template #default="{ row }">{{ row[group.detail]?.productionNo || '—' }}</template>
+            </el-table-column>
+            <el-table-column :label="customerNameHidden ? '客户代码' : '客户'" min-width="110" show-overflow-tooltip>
+              <template #default="{ row }">{{ row[group.detail] ? customerDisplayOf(row[group.detail], customerNameHidden) || '—' : '—' }}</template>
+            </el-table-column>
+            <el-table-column label="创建时间" min-width="153" show-overflow-tooltip>
+              <template #default="{ row }">{{ row[group.detail]?.createdAt || '—' }}</template>
+            </el-table-column>
+          </el-table-column>
+          <el-table-column label="原因" prop="reason" min-width="220" align="left" show-overflow-tooltip />
         </AppTable>
         <div :inert="loading">
           <AppPagination v-model:page="page" v-model:size="pageSize" :total="total" @change="loadReport" />
@@ -40,12 +52,17 @@
 import { computed, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import {
-  BUSINESS_CLEANUP_MODE, EXPORT_ROW_LIMIT, type BusinessCleanupConflictRow,
+  BUSINESS_CLEANUP_MODE, customerDisplayOf, EXPORT_ROW_LIMIT, type BusinessCleanupConflictRow,
 } from '@hb-oms/shared';
 import { downloadCleanupConflicts, getCleanupConflicts, type CleanupReportQuery } from '@/api/system';
 import { useExcelExport } from '@/composables/useExcelExport';
 
 const route = useRoute();
+const orderGroups = [
+  { label: '保留订单', number: 'orderNo', detail: 'retainedOrder' },
+  { label: '范围外订单', number: 'outsideOrderNo', detail: 'outsideOrder' },
+] as const;
+
 const query = computed<CleanupReportQuery | null>(() => {
   const { dateFrom, dateTo, mode } = route.query;
   const reportToken = route.hash.slice(1);
@@ -55,6 +72,7 @@ const query = computed<CleanupReportQuery | null>(() => {
 });
 
 const rows = ref<BusinessCleanupConflictRow[]>([]);
+const customerNameHidden = ref(false);
 const total = ref(0);
 const page = ref(1);
 const pageSize = ref(20);
@@ -80,6 +98,7 @@ async function loadReport() {
   try {
     const result = await getCleanupConflicts({ ...params, page: page.value, pageSize: pageSize.value });
     if (query.value !== params) return;
+    customerNameHidden.value = result.customerNameHidden;
     rows.value = result.list;
     total.value = result.total;
   } catch (err) {

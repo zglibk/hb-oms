@@ -498,7 +498,9 @@ export const cleanupBusinessData = (data: CleanupDateRange & {
 export type CleanupReportQuery = CleanupDateRange & { mode: BusinessCleanupMode; reportToken: string };
 
 export const getCleanupConflicts = (data: CleanupReportQuery & { page: number; pageSize: number }) =>
-  request.post<unknown, { list: BusinessCleanupConflictRow[]; total: number; page: number; pageSize: number }>(
+  request.post<unknown, {
+    list: BusinessCleanupConflictRow[]; total: number; page: number; pageSize: number; customerNameHidden: boolean;
+  }>(
     '/api/system/config/cleanup/conflicts', data, { __silent: true } as any,
   );
 

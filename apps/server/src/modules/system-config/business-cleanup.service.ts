@@ -4,7 +4,7 @@ import { ConfigService } from '@nestjs/config';
 import { DataSource, EntityManager } from 'typeorm';
 import {
   BUSINESS_CLEANUP_MODE, BUSINESS_CLEANUP_ORDER_SCOPE, FINISHED_BIZ_TYPE, FINISHED_DOC_STATUS,
-  type BusinessCleanupConflictRow, type BusinessCleanupMode,
+  type BusinessCleanupConflictOrder, type BusinessCleanupConflictRow, type BusinessCleanupMode,
 } from '@hb-oms/shared';
 import {
   assertBusinessDateNotFuture, assertNotBefore, shiftBusinessDate,
@@ -14,6 +14,7 @@ import {
   PreviewBusinessCleanupDto, ReportBusinessCleanupDto,
 } from './dto/business-cleanup.dto';
 import { createWorkbook, EXPORT_ROW_LIMIT, styleSheet } from '../../common/utils/excel.util';
+import { CustomerDisplayService } from '../../common/services/customer-display.service';
 import { BusinessCleanupLinks } from './business-cleanup-links';
 
 // 顺序用于事务内删除，红字与原单的明细先于单头删除。
@@ -32,13 +33,7 @@ type CleanupKind = keyof typeof CLEANUP_TABLES;
 type CleanupTable = (typeof CLEANUP_TABLES)[CleanupKind];
 type CleanupCounts = Record<CleanupKind, number>;
 type Entry = { id: number };
-type OrderIdentity = Entry & { orderNo: string; createdAt: string };
-type OrderRow = Entry & {
-  orderNo: string;
-  productionNo: string | null;
-  customerName: string;
-  createdAt: string;
-};
+type OrderRow = Entry & BusinessCleanupConflictOrder;
 type OrderReference = Entry & { order_id: number };
 type ProductReference = OrderReference & { order_product_id: number };
 type PartRow = OrderReference & { product_id: number; part_group_id: number };
@@ -51,7 +46,8 @@ type ItemRow = ProductReference & {
 };
 type DateBounds = [string, string];
 type CleanupRows = Record<CleanupKind, Entry[]>;
-type CleanupFinding = { node: string; row: BusinessCleanupConflictRow };
+type ConflictSummary = Omit<BusinessCleanupConflictRow, 'retainedOrder' | 'outsideOrder'>;
+type CleanupFinding = { node: string; row: ConflictSummary };
 type CleanupTokenPurpose = 'execute' | 'report';
 type CleanupPlan = {
   orders: OrderRow[];
@@ -59,10 +55,11 @@ type CleanupPlan = {
   skipped: OrderRow[];
   rows: CleanupRows;
   deletionRows: CleanupRows;
-  report: BusinessCleanupConflictRow[];
+  report: ConflictSummary[];
   conflictCount: number;
   unbounded: boolean;
   externalOrderIds: number[];
+  externalOrders: OrderRow[];
   digest: string;
 };
 
@@ -70,6 +67,8 @@ const CLEANUP_KINDS = Object.keys(CLEANUP_TABLES) as CleanupKind[];
 const SQL_BATCH_SIZE = 500;
 const PREVIEW_TTL_MS = 10 * 60 * 1000;
 const STALE_PREVIEW = '清理范围内的数据已变化，请重新预览';
+const ORDER_FIELDS = `id, order_no AS orderNo, production_no AS productionNo, customer_id AS customerId, customer_name AS customerName,
+  DATE_FORMAT(created_at, '%Y-%m-%d %H:%i:%s') AS createdAt`;
 const orderNode = (id: number) => `order:${id}`;
 const productNode = (id: number) => `product:${id}`;
 const groupNode = (id: number) => `group:${id}`;
@@ -100,7 +99,11 @@ function* sqlBatches(ids: Iterable<number>) {
 
 @Injectable()
 export class BusinessCleanupService {
-  constructor(private readonly dataSource: DataSource, private readonly config: ConfigService) {}
+  constructor(
+    private readonly dataSource: DataSource,
+    private readonly config: ConfigService,
+    private readonly customerDisplay: CustomerDisplayService,
+  ) {}
 
   async preview(dto: PreviewBusinessCleanupDto, userId: number) {
     const range = this.dateBounds(dto);
@@ -145,47 +148,76 @@ export class BusinessCleanupService {
   }
 
   async report(dto: ReportBusinessCleanupDto, userId: number) {
-    const rows = await this.readReport(dto, userId);
-    return paginate(rows, dto.page, dto.pageSize);
+    const plan = await this.readReportPlan(dto, userId);
+    const page = paginate(plan.report, dto.page, dto.pageSize);
+    return {
+      ...page, list: this.withReportOrders(plan, page.list), customerNameHidden: await this.customerDisplay.hidden(),
+    };
   }
 
   async exportReport(dto: ExportBusinessCleanupReportDto, userId: number) {
-    const rows = await this.readReport(dto, userId);
-    const { list } = paginate(rows, dto.batch, EXPORT_ROW_LIMIT);
-    if (!list.length) throw new BadRequestException('该批次没有冲突明细');
+    const plan = await this.readReportPlan(dto, userId);
+    const page = paginate(plan.report, dto.batch, EXPORT_ROW_LIMIT);
+    if (!page.list.length) throw new BadRequestException('该批次没有冲突明细');
+    const list = this.withReportOrders(plan, page.list);
+    const orders = new Set(list.flatMap((row) => [row.retainedOrder, row.outsideOrder])
+      .filter((order): order is BusinessCleanupConflictOrder => order !== null));
+    const customer = await this.customerDisplay.formatter([...orders]);
+    const customerLabel = customer.hidden ? '客户代码' : '客户';
+    const orderCells = (order: BusinessCleanupConflictOrder | null) => order
+      ? [order.orderNo, order.productionNo ?? '', customer.label(order), order.createdAt]
+      : ['', '', '', ''];
 
     const workbook = createWorkbook();
     const sheet = workbook.addWorksheet('冲突明细');
     const firstIndex = (dto.batch - 1) * EXPORT_ROW_LIMIT;
     sheet.addRow(['订单创建日期', `${dto.dateFrom} 至 ${dto.dateTo}（北京时间）`]);
-    sheet.addRow(['清单范围', `第 ${firstIndex + 1}–${firstIndex + list.length} 条，共 ${rows.length} 条`]);
-    sheet.addRow(['序号', '类型', '保留订单号', '单据号', '关联原单', '范围外订单号', '原因']);
+    sheet.addRow(['清单范围', `第 ${firstIndex + 1}–${firstIndex + list.length} 条，共 ${page.total} 条`]);
+    const headers = [
+      '序号', '类型', '单据号', '关联原单',
+      '保留订单号', '保留订单生产单号', `保留订单${customerLabel}`, '保留订单创建时间',
+      '范围外订单号', '范围外订单生产单号', `范围外订单${customerLabel}`, '范围外订单创建时间', '原因',
+    ];
+    sheet.addRow(headers);
     for (const [index, row] of list.entries()) {
-      sheet.addRow([firstIndex + index + 1, row.category, row.orderNo, row.docNo,
-        row.originDocNo, row.outsideOrderNo, row.reason]);
+      sheet.addRow([firstIndex + index + 1, row.category, row.docNo, row.originDocNo,
+        ...orderCells(row.retainedOrder), ...orderCells(row.outsideOrder), row.reason]);
     }
     styleSheet(sheet, { headerRow: 3, centerColumns: [1] });
-    sheet.autoFilter = { from: 'A3', to: `G${sheet.rowCount}` };
-    sheet.getColumn(7).width = 64;
+    const reasonColumn = headers.length;
+    sheet.autoFilter = { from: { row: 3, column: 1 }, to: { row: sheet.rowCount, column: reasonColumn } };
+    sheet.getColumn(reasonColumn).width = 64;
     for (let index = 4; index <= sheet.rowCount; index += 1) {
       const row = sheet.getRow(index);
-      row.getCell(7).alignment = { vertical: 'middle', wrapText: true };
+      row.getCell(reasonColumn).alignment = { vertical: 'middle', wrapText: true };
       row.height = 34;
     }
-    const suffix = rows.length > EXPORT_ROW_LIMIT ? `-第${dto.batch}批` : '';
+    const suffix = page.total > EXPORT_ROW_LIMIT ? `-第${dto.batch}批` : '';
     return {
       buffer: Buffer.from(await workbook.xlsx.writeBuffer()),
       filename: `试单清理冲突明细-${dto.dateFrom}至${dto.dateTo}${suffix}.xlsx`,
     };
   }
 
-  private async readReport(dto: ReportBusinessCleanupDto | ExportBusinessCleanupReportDto, userId: number) {
+  private async readReportPlan(dto: ReportBusinessCleanupDto | ExportBusinessCleanupReportDto, userId: number) {
     const range = this.dateBounds(dto);
     const token = this.verifyToken(dto, userId, dto.reportToken, 'report');
     const plan = await this.dataSource.transaction('REPEATABLE READ', (manager) => this.loadPlan(manager, range));
     this.assertCurrent(plan, token);
     if (!plan.report.length) throw new BadRequestException('没有可查看的冲突明细');
-    return plan.report;
+    return plan;
+  }
+
+  private withReportOrders(plan: CleanupPlan, summaries: ConflictSummary[]): BusinessCleanupConflictRow[] {
+    const details = new Map<string, BusinessCleanupConflictOrder>();
+    for (const { orderNo, productionNo, customerId, customerName, createdAt } of [...plan.skipped, ...plan.externalOrders]) {
+      details.set(orderNo, { orderNo, productionNo, customerId, customerName, createdAt });
+    }
+    return summaries.map((row) => ({
+      ...row,
+      retainedOrder: details.get(row.orderNo) ?? null,
+      outsideOrder: details.get(row.outsideOrderNo) ?? null,
+    }));
   }
 
   async execute(dto: ExecuteBusinessCleanupDto, userId: number) {
@@ -285,8 +317,7 @@ export class BusinessCleanupService {
 
   private loadOrders(manager: EntityManager, range: DateBounds, lock = false): Promise<OrderRow[]> {
     return manager.query(
-      `SELECT id, order_no AS orderNo, production_no AS productionNo, customer_name AS customerName,
-              DATE_FORMAT(created_at, '%Y-%m-%d %H:%i:%s') AS createdAt,
+      `SELECT ${ORDER_FIELDS},
               SHA2(JSON_ARRAY(create_request_id, po_no, customer_id, order_date, salesman, merchandiser,
                    order_source, attachment_ids, status, is_opening, remark, other_req, creator_id,
                    creator_name, updated_by, updater_name, updated_at), 256) AS orderHash
@@ -317,12 +348,11 @@ export class BusinessCleanupService {
     return [...found.values()].sort((a, b) => a.id - b.id);
   }
 
-  private async loadOrderIdentities(manager: EntityManager, ids: number[], lock = false): Promise<OrderIdentity[]> {
-    const orders: OrderIdentity[] = [];
+  private async loadOrderIdentities(manager: EntityManager, ids: number[], lock = false): Promise<OrderRow[]> {
+    const orders: OrderRow[] = [];
     for (const batch of sqlBatches(ids)) {
-      const rows: OrderIdentity[] = await manager.query(
-        `SELECT id, order_no AS orderNo, DATE_FORMAT(created_at, '%Y-%m-%d %H:%i:%s') AS createdAt
-           FROM t_order WHERE id IN (?) ORDER BY id${lock ? ' FOR UPDATE' : ''}`,
+      const rows: OrderRow[] = await manager.query(
+        `SELECT ${ORDER_FIELDS} FROM t_order WHERE id IN (?) ORDER BY id${lock ? ' FOR UPDATE' : ''}`,
         [batch],
       );
       orders.push(...rows);
@@ -491,7 +521,7 @@ export class BusinessCleanupService {
     }
 
     const rootsInRange = new Set(orders.map((order) => links.root(orderNode(order.id))));
-    const findingsByRoot = new Map<string, BusinessCleanupConflictRow>();
+    const findingsByRoot = new Map<string, ConflictSummary>();
     const directReport = [...findings.values()].sort((a, b) => {
       const label = (finding: CleanupFinding) => JSON.stringify(Object.values(finding.row));
       return label(a).localeCompare(label(b), 'zh-CN');
@@ -508,7 +538,7 @@ export class BusinessCleanupService {
     for (const kind of CLEANUP_KINDS) {
       deletionRows[kind] = rows[kind].filter((row) => deletionRoots.has(links.root(nodes.get(row)!)));
     }
-    const report: BusinessCleanupConflictRow[] = [
+    const report: ConflictSummary[] = [
       ...skipped.map((order) => {
         const finding = findingsByRoot.get(links.root(orderNode(order.id)));
         return {
@@ -529,7 +559,7 @@ export class BusinessCleanupService {
     }
     hash.update(JSON.stringify([extraGroups, extraProducts, externalOrders, report, deletable.map((row) => row.id)]));
     return {
-      orders, deletable, skipped, rows, deletionRows, report, externalOrderIds,
+      orders, deletable, skipped, rows, deletionRows, report, externalOrderIds, externalOrders,
       unbounded, conflictCount: directReport.length, digest: hash.digest('hex'),
     };
   }

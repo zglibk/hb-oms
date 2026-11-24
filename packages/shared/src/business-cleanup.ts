@@ -13,6 +13,15 @@ export const BUSINESS_CLEANUP_ORDER_SCOPE = {
 
 export type BusinessCleanupOrderScope = (typeof BUSINESS_CLEANUP_ORDER_SCOPE)[keyof typeof BUSINESS_CLEANUP_ORDER_SCOPE];
 
+export interface BusinessCleanupConflictOrder {
+  orderNo: string;
+  productionNo: string | null;
+  customerId: number | null;
+  customerName: string;
+  customerCode?: string | null;
+  createdAt: string;
+}
+
 export interface BusinessCleanupConflictRow {
   category: string;
   orderNo: string;
@@ -20,4 +29,6 @@ export interface BusinessCleanupConflictRow {
   originDocNo: string;
   outsideOrderNo: string;
   reason: string;
+  retainedOrder: BusinessCleanupConflictOrder | null;
+  outsideOrder: BusinessCleanupConflictOrder | null;
 }
