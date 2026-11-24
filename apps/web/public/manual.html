@@ -263,6 +263,7 @@
       <table class="field-table">
         <thead><tr><th>字段</th><th>说明</th></tr></thead>
         <tbody>
+          <tr><td>客户代码<span style="color:#f56c6c">*</span></td><td>从客户档案中选择。下拉左列为客户代码、右列为客户名称，输入任一项可搜索，选中后表单显示客户代码。若查无档案，请先维护客户资料。编辑旧订单的其他字段时，可沿用已有客户资料。</td></tr>
           <tr><td>PO#</td><td><strong>客户订单文件上的订单编号</strong>，手工填写，自动转大写。<strong>选填</strong>——口头订单、手写订单没有 PO 号可以留空。送货单上印的「订单编号 / 采购单编号 / 合同编号」取的就是它（各客户叫法不同），留空时客户那张单上这一格也是空的</td></tr>
           <tr><td>生产单号<span style="color:#f56c6c">*</span></td><td>我们内部的生产单号（如 <code>GLI46212-A</code>），与 PO# <strong>一对一</strong>。<strong>必填</strong>——台账「生产单号」列和送货单「海宝单号」都显示它；系统自动生成的 <code>ORD...</code> 号在台账另列显示，用于和订单管理核对</td></tr>
           <tr><td>下单日期<span style="color:#f56c6c">*</span></td><td>客户实际下单日，按中国标准时间默认今天，<strong>不能选择今天之后的日期</strong></td></tr>

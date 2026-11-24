@@ -8,6 +8,7 @@ import {
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In, Repository } from 'typeorm';
 import {
+  ENABLE_STATUS,
   ORDER_STATUS,
   canSplitShipping,
   defaultGroupTypes,
@@ -30,6 +31,7 @@ import { Order } from './entities/order.entity';
 import { OrderProduct } from './entities/order-product.entity';
 import { OrderPartGroup } from './entities/order-part-group.entity';
 import { OrderPart } from './entities/order-part.entity';
+import { Customer } from '../customer/entities/customer.entity';
 import {
   CreateOrderDto,
   CreateOrderPartGroupDto,
@@ -276,6 +278,7 @@ export class OrderService {
     this.assertProductRows(dto);
     try {
       return await this.dataSource.transaction(async (mgr) => {
+        const customer = await this.loadSelectedCustomer(mgr, dto.customerId);
         const orderNo = await this.numberGenerator.generate('ORD', mgr);
         const order = await mgr.getRepository(Order).save(
           mgr.getRepository(Order).create({
@@ -284,8 +287,7 @@ export class OrderService {
             // PO# 选填：空白统一存 NULL，避免 '' 与 NULL 两种「空」并存（按有无 PO# 筛选时会漏）
             poNo: dto.poNo?.trim() || null,
             productionNo: dto.productionNo ?? null,
-            customerId: dto.customerId ?? null,
-            customerName: dto.customerName,
+            ...customer,
             orderDate: dto.orderDate,
             salesman: dto.salesman ?? null,
             merchandiser: dto.merchandiser ?? null,
@@ -327,6 +329,18 @@ export class OrderService {
       && (driverError.message ?? '').includes('uk_order_create_request_id');
   }
 
+  private async loadSelectedCustomer(mgr: EntityManager, customerId?: number) {
+    if (!customerId || customerId < 1) throw new BadRequestException('请选择客户档案中的客户');
+    // 与客户删除共用行锁，等订单关联提交后再判断档案是否仍可删除。
+    const customer = await mgr.getRepository(Customer).findOne({
+      select: { id: true, customerName: true },
+      where: { id: customerId, status: ENABLE_STATUS.ENABLED },
+      lock: { mode: 'pessimistic_read' },
+    });
+    if (!customer) throw new BadRequestException('所选客户已停用或不存在，请重新选择');
+    return { customerId: customer.id, customerName: customer.customerName };
+  }
+
   /**
    * 更新：按产品行 / 部件组 ID **原地更新**（2026-09-26 由「删了重建」改）。
    *
@@ -350,19 +364,24 @@ export class OrderService {
         throw new BadRequestException('订单已作废，不能编辑');
       }
       await this.ownership.assertCanModify('order', order, user, '修改');
+      // 旧表单可继续编辑其他字段，也会保留它打开之后才补齐的客户关联。
+      const keepCustomer = dto.customerName === order.customerName &&
+        (dto.customerId == null || dto.customerId === order.customerId);
+      const customer = keepCustomer
+        ? { customerId: order.customerId, customerName: order.customerName }
+        : await this.loadSelectedCustomer(mgr, dto.customerId);
       const refs = await this.loadRefs(mgr, id);
       const referenced = refTotal(refs.counts) > 0;
 
       const existing = await this.loadExisting(mgr, id);
       this.assertIdsBelong(dto, existing);
       if (referenced) this.assertReferencedStructure(dto, existing, refs);
-      const changes = this.diffChanges(order, dto, existing);
+      const changes = this.diffChanges(order, { ...dto, ...customer, customerId: customer.customerId ?? undefined }, existing);
 
       await mgr.getRepository(Order).update(id, {
         poNo: dto.poNo?.trim() || null,
         productionNo: dto.productionNo ?? null,
-        customerId: dto.customerId ?? null,
-        customerName: dto.customerName,
+        ...customer,
         orderDate: dto.orderDate,
         salesman: dto.salesman ?? null,
         merchandiser: dto.merchandiser ?? null,
@@ -759,6 +778,7 @@ export class OrderService {
     cmp('生产单号', s(order.productionNo), s(dto.productionNo));
     cmp('PO#', s(order.poNo), s(dto.poNo));
     cmp('客户', s(order.customerName), s(dto.customerName));
+    cmp('客户档案 ID', s(order.customerId), s(dto.customerId));
     cmp('下单日期', day(order.orderDate), day(dto.orderDate));
     cmp('业务员', s(order.salesman), s(dto.salesman));
     cmp('跟单员', s(order.merchandiser), s(dto.merchandiser));

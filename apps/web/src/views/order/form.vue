@@ -56,27 +56,25 @@
         <div class="section-title">订单信息</div>
         <el-row :gutter="16">
           <el-col :xs="24" :sm="12" :md="8">
-            <el-form-item :label="customerNameHidden ? '客户代码' : '客户名称'" prop="customerName">
+            <el-form-item label="客户代码" prop="customerName">
               <el-select
                 v-model="customerPick"
                 filterable
                 clearable
-                allow-create
-                default-first-option
                 :filter-method="filterCustomers"
                 :disabled="viewMode"
-                placeholder="选择或输入客户；可按名称/代码搜索"
+                placeholder="请选择客户，可按名称或代码搜索"
                 popper-class="customer-2col-popper"
                 style="width: 100%"
                 @change="onCustomerPick"
                 @visible-change="(v: boolean) => v && resetCustomerFilter()"
               >
                 <template #label="{ label, value }">
-                  {{ typeof value === 'number' ? label : displayCustomer({ customerName: form.customerName, customerCode: customerCodeSnapshot }) }}
+                  {{ typeof value === 'number' ? label : customerDisplayOf({ customerName: form.customerName, customerCode: customerCodeSnapshot }, true) }}
                 </template>
-                <el-option v-for="c in customerOptions" :key="c.id" :value="c.id" :label="displayCustomer(c)">
-                  <span class="opt-name">{{ c.customerName }}</span>
-                  <span class="opt-code">{{ c.customerCode }}</span>
+                <el-option v-for="c in customerOptions" :key="c.id" :value="c.id" :label="c.customerCode">
+                  <span class="opt-code" :title="c.customerCode">{{ c.customerCode }}</span>
+                  <span class="opt-name" :title="c.customerName">{{ c.customerName }}</span>
                 </el-option>
               </el-select>
             </el-form-item>
@@ -556,7 +554,7 @@
 </template>
 
 <script setup lang="ts">
-import { useCustomerDisplay } from '@/composables/useCustomerDisplay';
+import { customerDisplayOf } from '@hb-oms/shared';
 import { computed, reactive, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox, type FormInstance, type UploadFile } from 'element-plus';
@@ -567,6 +565,7 @@ import {
   getOrderList,
   updateOrder,
   type OrderEditGuard,
+  type OrderItem,
   type OrderPayload,
   type OrderProductPayload,
   type OrderRefCounts,
@@ -616,8 +615,6 @@ import { useFeatureFlags } from '@/composables/useFeatureFlags';
 import { preloadCountryFlags, preloadCountryFlagsWhenIdle } from '@/utils/flag-preload';
 import { businessToday, datePickerDay } from '@/utils/date';
 import { newCreateRequestId } from '@/utils/idempotency';
-
-const { displayCustomer, customerNameHidden } = useCustomerDisplay();
 
 /** 业务字段全局开关（系统配置 → 业务字段） */
 const { colorEnabled, customerDrawingNoEnabled, productRequirementEnabled, inchToMm } =
@@ -702,7 +699,7 @@ function suggestNextProductionNo(no: string): string {
   return `${m[1]}-${chars.join('')}`;
 }
 /** 审计追溯原始行（编辑态由详情接口带回，走全局 AuditInfo 展示） */
-const auditRow = ref<any>(null);
+const auditRow = ref<OrderItem | null>(null);
 
 /**
  * 编辑守卫（详情接口带回）：订单只许创建人与订单修改主管角色修改（管理员与超级管理员均不例外）；
@@ -932,8 +929,19 @@ function onOrderDateChange() {
   });
 }
 
+function validateCustomer(_rule: unknown, value: string, callback: (error?: Error) => void) {
+  const previous = auditRow.value;
+  const keepsPrevious = previous && value === previous.customerName &&
+    (form.customerId ?? null) === previous.customerId;
+  if (!keepsPrevious && !customers.value.some((customer) => customer.id === form.customerId)) {
+    callback(new Error('请选择客户档案中的客户'));
+    return;
+  }
+  callback();
+}
+
 const rules = {
-  customerName: [{ required: true, message: '请选择或输入客户', trigger: 'change' }],
+  customerName: [{ required: true, validator: validateCustomer, trigger: 'change' }],
   orderDate: [
     { required: true, message: '请选择下单日期', trigger: 'change' },
     { validator: validateOrderDate, trigger: 'change' },
@@ -951,7 +959,7 @@ Promise.all([loadDict('surface_type'), loadDict('product_type')]).then(([sf, pt]
   productTypeDict.value = pt.map((r: any) => ({ label: r.dictLabel, value: r.dictValue }));
 });
 
-/* ===== 客户下拉（双列：名称+代码；带出默认业务员/跟单员/地址） ===== */
+/* ===== 客户下拉（代码、名称双列；带出默认业务员、跟单员和地址） ===== */
 const customers = ref<CustomerItem[]>([]);
 const customerOptions = ref<CustomerItem[]>([]);
 const customerPick = ref<number | string>('');
@@ -967,23 +975,19 @@ function filterCustomers(q: string) {
       )
     : customers.value;
 }
-function onCustomerPick(v: number | string) {
-  customerCodeSnapshot.value = null;
-  if (typeof v === 'number') {
-    const hit = customers.value.find((c) => c.id === v);
-    form.customerId = hit?.id;
-    form.customerName = hit?.customerName ?? '';
-    // 带出默认业务员/跟单员/交货地址（空值不覆盖已填内容）
-    if (hit?.salesman && !form.salesman) form.salesman = hit.salesman;
-    if (hit?.merchandiser && !form.merchandiser) form.merchandiser = hit.merchandiser;
-    if (hit?.deliveryAddress) {
-      form.products.forEach((p) => {
-        if (!p.deliveryAddress) p.deliveryAddress = hit.deliveryAddress as string;
-      });
-    }
-  } else {
-    form.customerId = undefined;
-    form.customerName = String(v ?? '').trim();
+function onCustomerPick(value: number | string | null | undefined) {
+  const customer = customers.value.find((item) => item.id === value);
+  form.customerId = customer?.id;
+  form.customerName = customer?.customerName ?? '';
+  customerCodeSnapshot.value = customer?.customerCode ?? null;
+  // 带出默认业务员、跟单员和交货地址，保留表单中已填值。
+  if (customer?.salesman && !form.salesman) form.salesman = customer.salesman;
+  if (customer?.merchandiser && !form.merchandiser) form.merchandiser = customer.merchandiser;
+  const address = customer?.deliveryAddress;
+  if (address) {
+    form.products.forEach((product) => {
+      if (!product.deliveryAddress) product.deliveryAddress = address;
+    });
   }
 }
 
@@ -998,7 +1002,8 @@ async function init() {
       // 复制模式与编辑模式共用同一条回显路径，差异只在「不继承的字段」（见 copyFromId 注释）
       const isCopy = !editId.value;
       const row = await getOrderDetail(sourceId);
-      customerCodeSnapshot.value = row.customerCode ?? null;
+      const linkedCustomer = customers.value.find((customer) => customer.id === row.customerId);
+      customerCodeSnapshot.value = isCopy ? linkedCustomer?.customerCode ?? null : row.customerCode ?? null;
       if (isCopy) {
         copyHint.value =
           `已复制 ${row.orderNo} 的内容，PO#/交期已清空，请填写新的订单交期` +
@@ -1012,8 +1017,8 @@ async function init() {
       Object.assign(form, {
         poNo: isCopy ? '' : row.poNo ?? '',
         productionNo: isCopy ? suggestNextProductionNo(row.productionNo ?? '') : row.productionNo ?? '',
-        customerId: row.customerId ?? undefined,
-        customerName: row.customerName,
+        customerId: isCopy ? linkedCustomer?.id : row.customerId ?? undefined,
+        customerName: isCopy ? linkedCustomer?.customerName ?? '' : row.customerName,
         orderDate: isCopy ? businessToday() : (row.orderDate || '').slice(0, 10),
         salesman: row.salesman ?? '',
         merchandiser: row.merchandiser ?? '',
@@ -1068,10 +1073,7 @@ async function init() {
         })),
       });
       attachments.value = isCopy ? [] : parseAttachments(row.attachmentIds);
-      customerPick.value =
-        row.customerId && customers.value.some((c) => c.id === row.customerId)
-          ? row.customerId
-          : row.customerName || '';
+      customerPick.value = linkedCustomer?.id ?? (isCopy ? '' : row.customerName);
       // 编辑时有正文才展开，空的 <p><br></p> 仍保持折叠
       const reqText = (row.otherReq ?? '').replace(/<[^>]+>/g, '').trim();
       reqCollapsed.value = !reqText;
@@ -1635,10 +1637,9 @@ async function onDrawingChange(p: ProductRow, g: GroupRow) {
     p.productName = info.productName;
     syncProductSideFromName(p);
   }
-  if (info.customerName && !form.customerName) {
-    form.customerName = info.customerName;
-    customerPick.value = info.customerName;
-    customerCodeSnapshot.value = info.customerCode ?? null;
+  if (!form.customerName && info.customerId && customers.value.some((customer) => customer.id === info.customerId)) {
+    customerPick.value = info.customerId;
+    onCustomerPick(info.customerId);
   }
   ElMessage.success(`已按图号「${dn}」带入工艺信息`);
 }
@@ -1803,7 +1804,10 @@ export default { name: 'OrderForm' };
 
 .customer-2col-popper {
   .el-select-dropdown__item {
-    display: flex; justify-content: space-between; align-items: center; gap: 16px;
+    display: grid;
+    grid-template-columns: minmax(96px, 32%) minmax(0, 1fr);
+    align-items: center;
+    gap: 16px;
     min-width: 320px;
     height: auto;
     padding: 8px 16px;
@@ -1811,21 +1815,19 @@ export default { name: 'OrderForm' };
     transition: background-color 0.15s, color 0.15s;
     &:last-child { border-bottom: none; }
 
-    .opt-name {
+    .opt-code, .opt-name {
       overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
       font-size: 13px;
     }
     .opt-code {
-      flex: none; min-width: 76px; text-align: right;
-      color: var(--el-text-color-secondary);
-      font-size: 12px; font-family: Consolas, monospace;
+      font-family: Consolas, monospace;
     }
 
     // 鼠标悬停 / 键盘焦点
     &.hover, &:hover {
       background-color: var(--el-color-primary-light-9);
-      .opt-name { color: var(--el-color-primary); }
-      .opt-code { color: var(--el-color-primary); opacity: 0.85; }
+      .opt-code { color: var(--el-color-primary); }
+      .opt-name { color: var(--el-color-primary); opacity: 0.85; }
     }
 
     // 当前选中项
@@ -1838,8 +1840,8 @@ export default { name: 'OrderForm' };
         position: absolute; left: 0; top: 0; bottom: 0;
         width: 3px; background: var(--el-color-primary);
       }
-      .opt-name { color: var(--el-color-primary); font-weight: 600; }
-      .opt-code { color: var(--el-color-primary); }
+      .opt-code { color: var(--el-color-primary); font-weight: 600; }
+      .opt-name { color: var(--el-color-primary); }
     }
   }
 }

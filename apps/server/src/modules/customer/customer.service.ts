@@ -5,7 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, In, Repository } from 'typeorm';
+import { DataSource, EntityManager, In, Repository } from 'typeorm';
 import * as ExcelJS from 'exceljs';
 import { Customer } from './entities/customer.entity';
 import { CreateCustomerDto, QueryCustomerDto, UpdateCustomerDto } from './dto/customer.dto';
@@ -114,64 +114,61 @@ export class CustomerService {
   }
 
   async remove(id: number) {
-    const item = await this.repo.findOne({ where: { id } });
-    if (!item) throw new NotFoundException('客户不存在');
-
-    // 引用完整性校验：客户被订单引用时禁止删除，建议停用。
-    // 订单模块（t_order）在 M2 里程碑落地，此处用原生 SQL 探测，表尚未建时视为无引用。
-    let refCount = 0;
-    try {
-      const rows: Array<{ cnt: string }> = await this.dataSource.query(
-        'SELECT COUNT(*) AS cnt FROM t_order WHERE customer_id = ?',
-        [id],
-      );
-      refCount = Number(rows?.[0]?.cnt ?? 0);
-    } catch {
-      refCount = 0;
-    }
-    if (refCount > 0) {
-      throw new BadRequestException(
-        `该客户已被 ${refCount} 张订单引用，无法删除，建议改为「停用」`,
-      );
-    }
-    await this.repo.delete(id);
-    return { id };
+    return this.dataSource.transaction('READ COMMITTED', async (manager) => {
+      const repo = manager.getRepository(Customer);
+      const item = await repo.findOne({ where: { id }, lock: { mode: 'pessimistic_write' } });
+      if (!item) throw new NotFoundException('客户不存在');
+      const references = await this.orderReferenceCounts(manager, [id]);
+      const refCount = references.get(id) ?? 0;
+      if (refCount > 0) {
+        throw new BadRequestException(
+          `该客户已被 ${refCount} 张订单引用，无法删除，建议改为「停用」`,
+        );
+      }
+      await repo.delete(id);
+      return { id };
+    });
   }
 
-  /**
-   * 批量删除：整批校验口径与导入一致——任一客户被订单引用则整批拒绝并返回逐条原因，
-   * 不做部分删除（避免"删了一半"的中间态让操作者误判）。已不存在的 id 静默跳过（幂等）。
-   */
+  /** 任一客户被订单引用时整批拒绝，已不存在的客户跳过。 */
   async batchRemove(ids: number[]) {
     const uniqIds = [...new Set(ids)];
-    const items = await this.repo.find({ where: { id: In(uniqIds) } });
-    if (!items.length) throw new NotFoundException('所选客户均不存在（可能已被删除），请刷新列表');
+    return this.dataSource.transaction('READ COMMITTED', async (manager) => {
+      const repo = manager.getRepository(Customer);
+      const items = await repo.createQueryBuilder('c')
+        .whereInIds(uniqIds)
+        .orderBy('c.id', 'ASC')
+        .setLock('pessimistic_write')
+        .getMany();
+      if (!items.length) throw new NotFoundException('所选客户均不存在（可能已被删除），请刷新列表');
+      const existingIds = items.map((item) => item.id);
+      const references = await this.orderReferenceCounts(manager, existingIds);
+      const blocked = items.filter((item) => references.has(item.id));
+      if (blocked.length) {
+        throw new BadRequestException({
+          message: `批量删除未执行：${blocked.length} 个客户已被订单引用，建议改为「停用」`,
+          errors: blocked.map(
+            (item) => `客户「${item.customerCode} / ${item.customerName}」已被 ${references.get(item.id)} 张订单引用`,
+          ),
+        });
+      }
+      await repo.delete(existingIds);
+      return { deleted: items.length, skipped: uniqIds.length - items.length };
+    });
+  }
 
-    // 引用校验：t_order 在 M2 落地，表未建时视为无引用（与单删同口径）
-    const refMap = new Map<number, number>();
+  /** 持有客户行锁后检查引用，确保能看到下单或改选客户刚提交的关联。 */
+  private async orderReferenceCounts(manager: EntityManager, ids: number[]): Promise<Map<number, number>> {
     try {
-      const rows: Array<{ customer_id: number; cnt: string }> = await this.dataSource.query(
-        `SELECT customer_id, COUNT(*) AS cnt FROM t_order WHERE customer_id IN (${uniqIds
-          .map(() => '?')
-          .join(',')}) GROUP BY customer_id`,
-        uniqIds,
+      const rows: Array<{ customer_id: number; cnt: string }> = await manager.query(
+        'SELECT customer_id, COUNT(*) AS cnt FROM t_order WHERE customer_id IN (?) GROUP BY customer_id',
+        [ids],
       );
-      rows.forEach((r) => refMap.set(Number(r.customer_id), Number(r.cnt)));
-    } catch {
-      /* t_order 未建表：无引用 */
+      return new Map(rows.map((row) => [Number(row.customer_id), Number(row.cnt)]));
+    } catch (error) {
+      if ((error as { driverError?: { code?: string } }).driverError?.code === 'ER_NO_SUCH_TABLE') return new Map();
+      throw error;
     }
-    const blocked = items.filter((c) => (refMap.get(c.id) ?? 0) > 0);
-    if (blocked.length) {
-      throw new BadRequestException({
-        message: `批量删除未执行：${blocked.length} 个客户已被订单引用，建议改为「停用」`,
-        errors: blocked.map(
-          (c) => `客户「${c.customerCode} / ${c.customerName}」已被 ${refMap.get(c.id)} 张订单引用`,
-        ),
-      });
-    }
-
-    await this.repo.delete(items.map((c) => c.id));
-    return { deleted: items.length, skipped: uniqIds.length - items.length };
   }
 
   /** 唯一性只卡客户代码——真实客户「一名多码」是常态（同名客户多个代码），名称不做唯一约束 */

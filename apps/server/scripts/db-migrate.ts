@@ -153,6 +153,7 @@ const MIGRATIONS: string[] = [
   'migration-business-cleanup.sql',
   'migration-customer-display.sql',
   'migration-business-cleanup-links.sql',
+  'migration-order-customer-code-link.sql',
 ];
 
 /**
