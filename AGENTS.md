@@ -734,7 +734,7 @@ TypeORM `synchronize=false`，**所有表结构变更必须走手写 SQL 迁移*
 
 ### 5.7 业务字段全局开关（2026-08-10）
 
-- 「不显示客户名称」默认未选中，记录在 `t_system_config.customer_name_hidden`。仅内置 `admin` 与持有内置 `SYS_OPR` 的管理员可用 `config:update` 修改，切换即单独保存。在线后台通过现有 SSE 连接刷新全局开关，断线时由聚焦和轮询补齐。单客户栏通过 `customerDisplayOf` 统一渲染，客户代码由 `CustomerDisplayService` 按关联 ID 优先、名称唯一匹配次之批量解析。双列各显示原字段。后台、大屏、打印、PDF、导出共用口径。呆滞品选中档案客户可保存可空 `customer_id`，下拉保留真名称和真代码双列；无码时单栏展示原名称。开单信息和生产 BOM 的编码版 Excel 可按「客户代码」回导，占位符不作为业务值保存。
+- 「客户信息」左侧「客户名称」为默认，右侧「客户代码」为开启状态，记录在 `t_system_config.customer_name_hidden`。仅内置 `admin` 与持有内置 `SYS_OPR` 的管理员可用 `config:update` 修改，切换即单独保存。在线后台通过现有 SSE 连接刷新全局开关，断线时由聚焦和轮询补齐。单客户栏通过 `customerDisplayOf` 统一渲染，客户代码由 `CustomerDisplayService` 按关联 ID 优先、名称唯一匹配次之批量解析。双列各显示原字段。后台、大屏、打印、PDF、导出共用口径。呆滞品选中档案客户可保存可空 `customer_id`，下拉保留真名称和真代码双列；无码时单栏展示原名称。开单信息和生产 BOM 的编码版 Excel 可按「客户代码」回导，占位符不作为业务值保存。
 
 厂里用不到的字段可由管理员在「系统配置 → **业务字段**」停用，停用后该字段在**录入框 / 表格列 / Excel 导出列**一并消失。开关列都落在 `t_system_config`（单行表），各开关**互不影响**（下表两个颜色开关也是各管各的，**禁止相与**）：
 

@@ -189,16 +189,18 @@
               </div>
             </el-form-item>
 
-            <el-form-item label="不显示客户名称">
+            <el-form-item label="客户信息">
               <el-switch
                 :model-value="featureStore.customerNameHidden"
                 :loading="savingCustomerName"
                 :disabled="!canChangeCustomerName || !featureStore.loaded || loading || saving"
-                aria-label="不显示客户名称"
+                inactive-text="客户名称"
+                active-text="客户代码"
+                aria-label="客户信息显示方式"
                 @change="saveCustomerNameHidden"
               />
               <div class="switch-hint switch-hint--block">
-                仅管理员和内置超级管理员可修改。切换后自动保存，全系统生效。选中时，后台、大屏、打印和导出的单客户栏显示客户代码。
+                仅管理员和内置超级管理员可修改。切换后自动保存，后台列表、大屏、打印和导出的单客户栏按所选方式显示。
               </div>
             </el-form-item>
 
