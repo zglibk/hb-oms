@@ -1,5 +1,5 @@
 <template>
-  <div class="page">
+  <div class="page page--table-viewport">
     <StocktakePendingNotice ledger="finished" />
     <el-card shadow="never" class="filter-card">
       <el-form :inline="true" class="filter-bar" @submit.prevent="runKeywordSearch">
@@ -36,7 +36,7 @@
       </el-form>
     </el-card>
 
-    <el-card shadow="never">
+    <el-card shadow="never" class="table-viewport-card">
       <div class="toolbar">
         <!-- 用 el-tooltip 而非原生 title：原生提示是浏览器默认样式、且长文不换行。#content 插槽走 EP 默认深色气泡，
              div 限宽让长文自动折行；插槽内容不受全局 patchElTooltip 的数字序号换行影响 -->
@@ -48,7 +48,7 @@
         </hint-tip>
         <span class="total">当前筛选结存合计 <b>{{ totalQty }}</b> 支</span>
       </div>
-      <app-table :data="list" v-loading="loading" border stripe :page="query.page" :page-size="query.pageSize" row-key="id">
+      <app-table ref="table" viewport :data="list" v-loading="loading" border stripe :page="query.page" :page-size="query.pageSize" row-key="id">
         <el-table-column label="产品代码" prop="itemNo" width="84" align="center">
           <template #default="{ row }">{{ sanitizeItemCode(row.itemNo) || '—' }}</template>
         </el-table-column>
@@ -97,7 +97,7 @@
           </template>
         </el-table-column>
       </app-table>
-      <app-pagination class="pager" :total="total" v-model:page="query.page" v-model:size="query.pageSize" @change="load" />
+      <app-pagination class="pager" :total="total" v-model:page="query.page" v-model:size="query.pageSize" @change="loadFromTop" />
     </el-card>
 
     <import-dialog
@@ -138,6 +138,7 @@ import { loadDict } from '@/composables/useDict';
 import { useFeatureFlags } from '@/composables/useFeatureFlags';
 import { useExcelExport } from '@/composables/useExcelExport';
 import { useDebouncedSearch } from '@/composables/useDebouncedSearch';
+import { useTableViewport } from '@/composables/useTableViewport';
 import AppTable from '@/components/AppTable.vue';
 import StocktakePendingNotice from '@/views/stocktake/StocktakePendingNotice.vue';
 import AppPagination from '@/components/AppPagination.vue';
@@ -184,9 +185,10 @@ async function load() {
     loading.value = false;
   }
 }
+const { table, loadFromTop } = useTableViewport(load);
 function reload() {
   query.page = 1;
-  load();
+  loadFromTop();
 }
 const { schedule: scheduleKeywordSearch, flush: runKeywordSearch } = useDebouncedSearch(reload);
 load();

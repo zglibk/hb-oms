@@ -517,6 +517,66 @@ a {
   flex-shrink: 0;
 }
 
+/* 固定表头的列表占满主区，筛选、提示与分页按内容高度布局。 */
+.page--table-viewport {
+  height: 100%;
+
+  > :not(.table-viewport-card, .table-viewport-tabs) { flex-shrink: 0; }
+
+  > .table-viewport-tabs {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+
+    > .el-tabs__content {
+      display: flex;
+      flex: 1;
+      /* 极矮视口下，汇总与分页仍能随主区一起滚动。 */
+      overflow: visible;
+
+      > .page--table-viewport {
+        flex: 1;
+        height: auto;
+      }
+    }
+  }
+
+  > .table-viewport-card {
+    flex: 1;
+    /* 顶部提示换行时由实际内容决定下限，极矮视口交给主区滚动。 */
+    min-height: min-content;
+    display: flex;
+    flex-direction: column;
+
+    > .el-card__body {
+      display: flex;
+      flex: 1;
+      flex-direction: column;
+      min-height: 0;
+
+      > :not(.table-viewport) { flex-shrink: 0; }
+      > .table-viewport {
+        flex: 1;
+        min-height: 120px;
+        /* 卡片的最小高度只计表格下限，避免被全部数据行撑开。 */
+        contain: size;
+      }
+    }
+  }
+}
+
+.table-viewport-summary {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--hb-space-lg);
+  margin: 4px 0;
+}
+
+@media (min-width: 768px) and (max-height: 800px) {
+  .page--table-viewport { row-gap: var(--hb-space-sm); }
+  .table-viewport-summary { gap: var(--hb-space-md); }
+}
+
 /* 筛选卡片内表单项：使用 Layout 后恢复行间距，保证换行时垂直对齐 */
 .filter-card .el-form-item {
   margin-bottom: var(--hb-space-md);

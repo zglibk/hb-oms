@@ -1,5 +1,5 @@
 <template>
-  <div class="page">
+  <div class="page page--table-viewport">
     <el-card shadow="never" class="filter-card">
       <el-form :inline="true" class="filter-bar" @submit.prevent="runKeywordSearch">
         <el-form-item label="关键字">
@@ -27,7 +27,7 @@
       </el-form>
     </el-card>
 
-    <el-card shadow="never">
+    <el-card shadow="never" class="table-viewport-card">
       <div class="toolbar">
         <el-button size="small" v-permission="'production-bom:create'" type="primary" :icon="Plus" @click="openCreate">
           新增生产BOM
@@ -66,6 +66,8 @@
       </div>
 
       <app-table
+        ref="table"
+        viewport
         v-loading="loading"
         :data="list"
         row-key="id"
@@ -113,7 +115,7 @@
           </template>
         </el-table-column>
       </app-table>
-      <app-pagination class="pager" :total="total" v-model:page="query.page" v-model:size="query.pageSize" @change="load" />
+      <app-pagination class="pager" :total="total" v-model:page="query.page" v-model:size="query.pageSize" @change="loadFromTop" />
     </el-card>
 
     <import-dialog
@@ -155,6 +157,7 @@ import {
 } from '@/api/production-bom';
 import { getAllCustomers, type CustomerItem } from '@/api/customer';
 import { useDebouncedSearch } from '@/composables/useDebouncedSearch';
+import { useTableViewport } from '@/composables/useTableViewport';
 import { useExcelExport } from '@/composables/useExcelExport';
 import { formatDateTime } from '@/utils/date';
 import { readBlobError } from '@/utils/download';
@@ -201,9 +204,10 @@ async function load() {
   }
 }
 
+const { table, loadFromTop } = useTableViewport(load);
 function reload() {
   query.page = 1;
-  void load();
+  void loadFromTop();
 }
 
 const { schedule: scheduleKeywordSearch, flush: runKeywordSearch } = useDebouncedSearch(reload);

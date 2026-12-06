@@ -1,21 +1,31 @@
 <template>
-  <div class="page">
+  <div class="page page--table-viewport">
     <el-card shadow="never" class="filter-card">
-      <el-form :inline="true" class="filter-bar" @submit.prevent="runKeywordSearch">
-        <el-form-item label="关键字">
-          <el-input
-            v-model="query.keyword" clearable style="width: 230px"
-            placeholder="单号/订单号/客户/生产单号/产品代码/名称"
-            @input="scheduleKeywordSearch" @keyup.enter="runKeywordSearch"
-          />
+      <el-form :inline="true" class="filter-bar finished-stock-query" @submit.prevent="runKeywordSearch">
+        <el-form-item label="产品规格">
+          <el-input-number
+            class="dimension-filter"
+            :model-value="query.dimensionValue" :controls="false" :max="2147483647"
+            :min="query.dimensionUnit === DIMENSION_UNIT.MM ? 1 : 0.01"
+            :precision="query.dimensionUnit === DIMENSION_UNIT.MM ? 0 : undefined"
+            placeholder="全部" style="width: 96px"
+            @update:model-value="updateDimensionFilter" @keyup.enter="runKeywordSearch"
+          >
+            <template #suffix>
+              <select v-model="query.dimensionUnit" class="dimension-filter-unit" aria-label="产品规格单位" @change="runKeywordSearch">
+                <option :value="DIMENSION_UNIT.MM">mm</option>
+                <option :value="DIMENSION_UNIT.INCH">英寸</option>
+              </select>
+            </template>
+          </el-input-number>
         </el-form-item>
         <el-form-item label="业务类型">
-          <el-select v-model="query.bizType" clearable placeholder="全部" style="width: 130px" @change="runKeywordSearch">
+          <el-select v-model="query.bizType" clearable placeholder="全部" style="width: 96px" @change="runKeywordSearch">
             <el-option v-for="o in FINISHED_BIZ_TYPE_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
           </el-select>
         </el-form-item>
         <el-form-item label="状态">
-          <el-select v-model="query.status" clearable placeholder="全部" style="width: 110px" @change="runKeywordSearch">
+          <el-select v-model="query.status" clearable placeholder="全部" style="width: 82px" @change="runKeywordSearch">
             <el-option v-for="o in FINISHED_DOC_STATUS" :key="o.value" :label="o.label" :value="o.value" />
           </el-select>
         </el-form-item>
@@ -25,14 +35,23 @@
             start-placeholder="开始" end-placeholder="结束" style="width: 230px" @change="runKeywordSearch"
           />
         </el-form-item>
-        <el-form-item>
-          <el-button size="small" type="primary" :icon="Search" @click="runKeywordSearch">查询</el-button>
-          <el-button size="small" :icon="RefreshLeft" @click="resetFilters">重置</el-button>
-        </el-form-item>
+        <div class="keyword-actions">
+          <el-form-item label="关键字">
+            <el-input
+              v-model="query.keyword" clearable maxlength="255" style="width: 220px"
+              placeholder="多个词用空格或逗号分隔"
+              @input="scheduleKeywordSearch" @keyup.enter="runKeywordSearch"
+            />
+          </el-form-item>
+          <el-form-item>
+            <el-button size="small" type="primary" :icon="Search" @click="runKeywordSearch">查询</el-button>
+            <el-button size="small" :icon="RefreshLeft" @click="resetFilters">重置</el-button>
+          </el-form-item>
+        </div>
       </el-form>
     </el-card>
 
-    <el-card shadow="never">
+    <el-card shadow="never" class="table-viewport-card">
       <el-alert v-if="notice" :title="notice" type="warning" show-icon :closable="false" class="freeze-notice" />
       <div class="toolbar">
         <el-button size="small" v-permission="'finished-stock:create'" type="primary" :icon="Download" @click="openCreate('inbound')">
@@ -75,7 +94,17 @@
         </span>
       </div>
 
-      <app-table :data="list" v-loading="loading" border stripe :page="query.page" :page-size="query.pageSize" row-key="id">
+      <app-table
+        ref="table"
+        viewport
+        :data="list"
+        v-loading="loading"
+        border
+        stripe
+        :page="query.page"
+        :page-size="query.pageSize"
+        row-key="id"
+      >
         <el-table-column type="expand" width="36" fixed="left">
           <template #default="{ row }">
             <div class="expand-wrap">
@@ -83,7 +112,7 @@
                 <thead>
                   <!-- 原生 table 里加可选列时，<th> 与 <td> 必须挂同一个条件，否则整表错位 -->
                   <tr>
-                    <th>订单号</th><th>生产单号</th><th>产品代码</th><th>产品名称</th><th>规格</th><th>组类型</th>
+                    <th>订单号</th><th>生产单号</th><th>产品代码</th><th>产品名称</th><th>规格</th><th>料厚</th><th>组类型</th>
                     <th>表面处理</th><th v-if="colorEnabled">颜色</th>
                     <th>边别</th><th>数量(支)</th><th>已冲销</th><th>备注</th>
                   </tr>
@@ -95,6 +124,7 @@
                     <td>{{ sanitizeItemCode(it.itemNo) || '—' }}</td>
                     <td>{{ it.productName || '—' }}</td>
                     <td class="c">{{ it.dimensionText || '—' }}</td>
+                    <td class="c">{{ it.materialThickness || '—' }}</td>
                     <td class="c">{{ groupTypeText(it) }}</td>
                     <td class="c">{{ surfaceLabel(it.surfaceType) }}</td>
                     <td v-if="colorEnabled" class="c">{{ it.color || '—' }}</td>
@@ -218,7 +248,7 @@
           </template>
         </el-table-column>
       </app-table>
-      <app-pagination class="pager" :total="total" v-model:page="query.page" v-model:size="query.pageSize" @change="load" />
+      <app-pagination class="pager" :total="total" v-model:page="query.page" v-model:size="query.pageSize" @change="loadFromTop" />
     </el-card>
   </div>
 </template>
@@ -241,6 +271,7 @@ import {
   type FinishSyncResult,
 } from '@/api/finished-stock';
 import {
+  DIMENSION_UNIT,
   FINISHED_DOC_STATUS,
   FINISHED_DOC_STATUS_VALUE,
   FINISHED_BIZ_TYPE,
@@ -259,6 +290,7 @@ import ColorTag from '@/components/ColorTag.vue';
 import { useDefaultDateRange } from '@/composables/useDefaultDateRange';
 import { loadDict } from '@/composables/useDict';
 import { useDebouncedSearch } from '@/composables/useDebouncedSearch';
+import { useTableViewport } from '@/composables/useTableViewport';
 import { useFeatureFlags } from '@/composables/useFeatureFlags';
 import { useExcelExport } from '@/composables/useExcelExport';
 import { businessToday, formatDateTime } from '@/utils/date';
@@ -310,18 +342,32 @@ const query = reactive({
   page: 1,
   pageSize: 20,
   keyword: '',
+  dimensionValue: null as number | null,
+  dimensionUnit: DIMENSION_UNIT.MM as typeof DIMENSION_UNIT[keyof typeof DIMENSION_UNIT],
   bizType: undefined as string | undefined,
   status: undefined as number | undefined,
 });
 const dateRange = ref<[string, string] | null>(defaultRecentDateRange());
 
+/** 列表、导出预检、实际导出共用筛选条件。 */
+const queryFilters = () => ({
+  keyword: query.keyword,
+  dimensionMm: query.dimensionUnit === DIMENSION_UNIT.MM && query.dimensionValue !== null
+    ? Math.round(query.dimensionValue) : undefined,
+  dimensionInch: query.dimensionUnit === DIMENSION_UNIT.INCH ? query.dimensionValue ?? undefined : undefined,
+  bizType: query.bizType,
+  status: query.status,
+  dateFrom: dateRange.value?.[0],
+  dateTo: dateRange.value?.[1],
+});
+
 async function load() {
   loading.value = true;
   try {
     const res = await getFinishedDocList({
-      ...query,
-      dateFrom: dateRange.value?.[0],
-      dateTo: dateRange.value?.[1],
+      ...queryFilters(),
+      page: query.page,
+      pageSize: query.pageSize,
     });
     list.value = res.list;
     total.value = res.total;
@@ -331,15 +377,8 @@ async function load() {
 }
 /* ===== 导出（预检 → 确认 → 下载，走公共封装，别再自己写确认框） ===== */
 const { exporting, exportWithConfirm } = useExcelExport();
-/** 导出筛选条件与列表完全一致；分页字段不参与（导出的是全部筛选结果） */
-const exportFilters = () => ({
-  keyword: query.keyword,
-  bizType: query.bizType,
-  status: query.status,
-  dateFrom: dateRange.value?.[0],
-  dateTo: dateRange.value?.[1],
-});
 function onExport(command: string | number | object) {
+  const filters = queryFilters();
   const exportMode: FinishedDocExportMode = command === 'split' ? 'split' : 'combined';
   const modeText = exportMode === 'split'
     ? '按实际出入方向分为“入库记录 / 出库记录”两个工作表'
@@ -347,21 +386,30 @@ function onExport(command: string | number | object) {
   return exportWithConfirm({
     name: '出入库',
     // 条数**每次实查**：用户改了筛选没点查询时，页面上的 total 还是上一次的数
-    getCount: async () => (await getFinishedDocList({ ...exportFilters(), page: 1, pageSize: 1 })).total,
+    getCount: async () => (await getFinishedDocList({ ...filters, page: 1, pageSize: 1 })).total,
     scopeText: (n) => `按当前筛选条件导出 <b>${n}</b> 张单据的全部明细（一行一条明细），并${modeText}`,
-    run: () => downloadFinishedDocExport({ ...exportFilters(), exportMode }),
+    run: () => downloadFinishedDocExport({ ...filters, exportMode }),
   });
 }
 
+const { table, loadFromTop } = useTableViewport(load);
 function reload() {
   query.page = 1;
-  load();
+  loadFromTop();
 }
 const { schedule: scheduleKeywordSearch, flush: runKeywordSearch } = useDebouncedSearch(reload);
+function updateDimensionFilter(value: number | null | undefined) {
+  const dimension = value ?? null;
+  if (query.dimensionValue === dimension) return;
+  query.dimensionValue = dimension;
+  scheduleKeywordSearch(dimension);
+}
 function resetFilters() {
   Object.assign(query, {
     page: 1,
     keyword: '',
+    dimensionValue: null,
+    dimensionUnit: DIMENSION_UNIT.MM,
     bizType: undefined,
     status: undefined,
   });
@@ -524,6 +572,32 @@ export default { name: 'FinishedStockList' };
 </script>
 
 <style scoped lang="scss">
+.finished-stock-query {
+  column-gap: var(--hb-space-md);
+  :deep(.el-form-item) { margin-inline-end: 0; }
+}
+.keyword-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--hb-space-sm) var(--hb-space-xl);
+  margin-inline-start: auto;
+}
+.dimension-filter :deep(.el-input .el-input__wrapper) { padding-inline: 6px; }
+.dimension-filter :deep(.el-input .el-input__wrapper:focus-within) {
+  box-shadow: 0 0 0 1px var(--el-input-focus-border-color) inset;
+}
+.dimension-filter .dimension-filter-unit {
+  border: 0;
+  margin-inline-start: 4px;
+  padding: 0;
+  background: transparent;
+  color: var(--el-text-color-regular);
+  font: inherit;
+  cursor: pointer;
+
+  &:focus-visible { outline: none; }
+}
 .freeze-notice { --el-alert-title-font-size: 12px; margin-bottom: var(--hb-space-md); }
 .toolbar {
   display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap;
@@ -570,11 +644,11 @@ export default { name: 'FinishedStockList' };
 :global(.finished-export-popper .el-dropdown-menu__item + .el-dropdown-menu__item) {
   margin-top: 4px;
 }
-.expand-wrap { padding: 8px 16px 8px 56px; }
+.expand-wrap { padding: 8px 12px; }
 .expand-grid {
   width: 100%; max-width: 1300px; border-collapse: collapse; font-size: 13px;
   th, td { border: 1px solid var(--el-border-color); padding: 5px 10px; text-align: left; }
-  th { background: var(--el-fill-color-light); font-weight: 600; text-align: center; white-space: nowrap; }
+  th { background: var(--el-fill-color-light); font-weight: 600; text-align: center; }
   .c { text-align: center; }
 }
 </style>

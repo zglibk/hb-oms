@@ -205,4 +205,20 @@ export default { name: 'AppStatCard' };
     --card-shadow-hover: 0 9px 24px rgba(245, 108, 108, 0.24), 0 2px 6px rgba(245, 108, 108, 0.14);
   }
 }
+
+/* 矮屏为列表留出更多行，汇总卡仍允许在宽度不够时换行。 */
+@media (min-width: 768px) and (max-height: 800px) {
+  .table-viewport-summary .sum-card {
+    flex-basis: 128px;
+    min-width: 128px;
+    gap: var(--hb-space-sm);
+    padding: var(--hb-space-sm);
+
+    &__icon {
+      width: 32px;
+      height: 32px;
+      font-size: 18px;
+    }
+  }
+}
 </style>

@@ -1,5 +1,5 @@
 <template>
-  <div class="page">
+  <div class="page page--table-viewport">
     <!-- 查询条件：常用条件固定一行，其余折叠到「更多」。收起时若折叠区里有条件生效，
          按钮上显示个数，避免「列表被隐藏条件筛过却不自知」 -->
     <el-card shadow="never" class="filter-card">
@@ -63,7 +63,7 @@
 
 
     <!-- 汇总卡：当前筛选口径的整体六数（不受分页影响）。版式见 AppStatCard -->
-    <div class="sum-bar">
+    <div class="table-viewport-summary">
       <app-stat-card color="slate" :value="summary.rows" label="台账行数">
         <template #icon><el-icon><Document /></el-icon></template>
       </app-stat-card>
@@ -84,7 +84,7 @@
       </app-stat-card>
     </div>
 
-    <el-card shadow="never">
+    <el-card shadow="never" class="table-viewport-card">
       <div class="tip-bar">
         <div class="tip-bar__left">
           <el-icon><InfoFilled /></el-icon>
@@ -103,7 +103,8 @@
         </div>
       </div>
       <app-table
-        ref="ledgerTableRef"
+        ref="table"
+        viewport
         class="ledger-table"
         :data="list" v-loading="loading" border stripe
         :serial-width="48"
@@ -373,7 +374,7 @@
           </template>
         </el-table-column>
       </app-table>
-      <app-pagination class="pager" :total="total" :page-sizes="[15, 20, 50, 100]" v-model:page="query.page" v-model:size="query.pageSize" @change="load" />
+      <app-pagination class="pager" :total="total" :page-sizes="[15, 20, 50, 100]" v-model:page="query.page" v-model:size="query.pageSize" @change="loadFromTop" />
     </el-card>
   </div>
 </template>
@@ -404,6 +405,7 @@ import {
 import { type LedgerSortField, type LedgerSortOrder } from '@hb-oms/shared';
 import { useExcelExport } from '@/composables/useExcelExport';
 import { useDebouncedSearch } from '@/composables/useDebouncedSearch';
+import { useTableViewport } from '@/composables/useTableViewport';
 import {
   PRODUCT_TYPE_OPTIONS,
   UNIT_OPTIONS,
@@ -439,7 +441,7 @@ const { viewUnit: dimViewUnit, colLabel: dimColLabel, text: dimText } = useDimen
 const router = useRouter();
 const route = useRoute();
 const loading = ref(false);
-const ledgerTableRef = ref<any>(null);
+const { table, getTable, loadFromTop } = useTableViewport(load);
 const resettingSort = ref(false);
 const list = ref<LedgerRow[]>([]);
 const total = ref(0);
@@ -514,7 +516,9 @@ async function load() {
       const focusedRow = list.value.find((row) => row.orderProductId === focusedProductId);
       if (focusedRow) {
         await nextTick();
-        ledgerTableRef.value?.tableRef?.toggleRowExpansion(focusedRow, true);
+        const currentTable = getTable();
+        currentTable?.setScrollTop(0);
+        currentTable?.toggleRowExpansion(focusedRow, true);
       }
     }
   } finally {
@@ -531,7 +535,7 @@ function onSortChange({ prop, order }: { prop?: string; order: 'ascending' | 'de
 
 function reload() {
   query.page = 1;
-  load();
+  loadFromTop();
 }
 const {
   schedule: scheduleKeywordSearch,
@@ -563,7 +567,7 @@ async function resetFilters() {
   // query 与表头箭头必须一起恢复默认排序；只改请求参数会让界面仍显示旧排序状态。
   resettingSort.value = true;
   try {
-    ledgerTableRef.value?.tableRef?.sort('orderDate', 'descending');
+    getTable()?.sort('orderDate', 'descending');
     await nextTick();
   } finally {
     resettingSort.value = false;
@@ -575,7 +579,7 @@ async function resetFilters() {
     delete routeQuery.orderProductId;
     await router.replace({ path: route.path, query: routeQuery });
   }
-  await load();
+  await loadFromTop();
 }
 load();
 
@@ -683,13 +687,6 @@ export default { name: 'OrderLedger' };
 </script>
 
 <style scoped lang="scss">
-/* 卡片本体样式已下沉 AppStatCard（首页看板共用），此处只管排布 */
-.sum-bar {
-  display: flex;
-  gap: 16px;
-  flex-wrap: wrap;
-  margin: 4px 0;
-}
 .pager { margin-top: 12px; }
 .ledger-checks {
   :deep(.el-form-item__content) { gap: 14px; }

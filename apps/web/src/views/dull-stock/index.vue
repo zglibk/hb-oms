@@ -1,5 +1,5 @@
 <template>
-  <div class="page">
+  <div class="page page--table-viewport">
     <StocktakePendingNotice ledger="dull" />
     <el-card shadow="never" class="filter-card">
       <el-form :inline="true" class="filter-bar" @submit.prevent="runKeywordSearch">
@@ -61,7 +61,7 @@
       </div>
     </el-card>
 
-    <el-card shadow="never">
+    <el-card shadow="never" class="table-viewport-card">
       <div class="toolbar">
         <!-- 同成品库存：el-tooltip 深色气泡 + 限宽折行，取代原生 title -->
         <hint-tip class="tip">
@@ -77,6 +77,8 @@
       </div>
 
       <app-table
+        ref="table"
+        viewport
         :data="list" v-loading="loading" border stripe
         :page="query.page" :page-size="query.pageSize" row-key="id"
         @expand-change="onExpand"
@@ -246,7 +248,7 @@
           </template>
         </el-table-column>
       </app-table>
-      <app-pagination class="pager" :total="total" v-model:page="query.page" v-model:size="query.pageSize" @change="load" />
+      <app-pagination class="pager" :total="total" v-model:page="query.page" v-model:size="query.pageSize" @change="loadFromTop" />
     </el-card>
 
     <!-- 同一批货可能分多次出货：从主列表进入后先选择本次要打印的出货流水。 -->
@@ -509,6 +511,7 @@ import {
 import ImportDialog from '@/components/ImportDialog.vue';
 import { useExcelExport } from '@/composables/useExcelExport';
 import { useDebouncedSearch } from '@/composables/useDebouncedSearch';
+import { useTableViewport } from '@/composables/useTableViewport';
 import { useCustomerDisplay } from '@/composables/useCustomerDisplay';
 import { getAllCustomers, type CustomerItem } from '@/api/customer';
 import {
@@ -626,9 +629,10 @@ async function load() {
     loading.value = false;
   }
 }
+const { table, loadFromTop } = useTableViewport(load);
 function reload() {
   query.page = 1;
-  load();
+  loadFromTop();
 }
 function onFlowMonthChange(value: string | null) {
   if (value) {

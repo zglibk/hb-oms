@@ -1,5 +1,5 @@
 <template>
-  <div class="page">
+  <div class="page page--table-viewport">
     <StocktakePendingNotice ledger="part" />
     <el-card shadow="never" class="filter-card">
       <el-form :inline="true" class="filter-bar" @submit.prevent="runKeywordSearch">
@@ -38,7 +38,7 @@
       </el-form>
     </el-card>
 
-    <el-card shadow="never">
+    <el-card shadow="never" class="table-viewport-card">
       <div class="toolbar">
         <el-button size="small" v-permission="'part-stock:adjust'" type="primary" :icon="Plus" @click="openAdjust()">
           调整余量
@@ -59,6 +59,8 @@
       </div>
 
       <app-table
+        ref="table"
+        viewport
         :data="list" v-loading="loading" border stripe
         :page="query.page" :page-size="query.pageSize" row-key="id"
         @expand-change="onExpand"
@@ -148,7 +150,7 @@
           </template>
         </el-table-column>
       </app-table>
-      <app-pagination class="pager" :total="total" v-model:page="query.page" v-model:size="query.pageSize" @change="load" />
+      <app-pagination class="pager" :total="total" v-model:page="query.page" v-model:size="query.pageSize" @change="loadFromTop" />
     </el-card>
 
     <!-- 调整弹窗：新建行时 7 维可填，既有行锁定 7 维只改数量 -->
@@ -291,6 +293,7 @@ import {
 import ImportDialog from '@/components/ImportDialog.vue';
 import { useExcelExport } from '@/composables/useExcelExport';
 import { useDebouncedSearch } from '@/composables/useDebouncedSearch';
+import { useTableViewport } from '@/composables/useTableViewport';
 import {
   PART_TYPE_OPTIONS,
   SIDE_OPTIONS,
@@ -343,9 +346,10 @@ async function load() {
     loading.value = false;
   }
 }
+const { table, loadFromTop } = useTableViewport(load);
 function reload() {
   query.page = 1;
-  load();
+  loadFromTop();
 }
 const { schedule: scheduleKeywordSearch, flush: runKeywordSearch } = useDebouncedSearch(reload);
 load();

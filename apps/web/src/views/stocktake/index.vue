@@ -1,8 +1,8 @@
 <template>
-  <div ref="pageRoot" class="page stocktake-page">
-    <el-tabs :model-value="activeTab" class="stocktake-tabs" @update:model-value="selectTab">
-      <el-tab-pane v-for="(label, tab) in stocktakeTabs" :key="tab" :name="tab" :label="label">
-        <div v-if="tab === activeTab" class="stocktake-tab-content">
+  <div ref="pageRoot" class="page page--table-viewport stocktake-page">
+    <el-tabs :model-value="activeTab" class="stocktake-tabs table-viewport-tabs" @update:model-value="selectTab">
+      <el-tab-pane v-for="(label, tab) in stocktakeTabs" :key="tab" :name="tab" :label="label" class="page page--table-viewport">
+        <template v-if="tab === activeTab">
           <el-card shadow="never" class="filter-card">
             <el-form inline class="filter-bar stocktake-filters" size="small" @submit.prevent="search">
               <el-form-item label="盘点单号">
@@ -40,7 +40,7 @@
             </el-form>
           </el-card>
 
-          <el-card shadow="never">
+          <el-card shadow="never" class="table-viewport-card">
             <div class="stocktake-toolbar">
               <el-button v-if="tab === 'daily'" size="small" type="primary" :icon="Plus"
                 v-permission="'stocktake:manage'" @click="createVisible = true">新建盘点</el-button>
@@ -86,7 +86,7 @@
                 </li>
               </ul>
             </section>
-            <AppTable :data="tasks" v-loading="loading" row-key="id" border :serial-width="46"
+            <AppTable ref="table" viewport :data="tasks" v-loading="loading" row-key="id" border :serial-width="46"
               :page="query.page" :page-size="query.pageSize" empty-text="暂无符合条件的盘点单">
               <el-table-column prop="docNo" label="盘点单号" width="118" show-overflow-tooltip />
               <el-table-column label="台账" width="74"><template #default="{ row }">{{ STOCKTAKE_LEDGER_LABEL[taskOf(row).ledger] }}</template></el-table-column>
@@ -147,9 +147,9 @@
                 </template>
               </el-table-column>
             </AppTable>
-            <AppPagination v-model:page="query.page" v-model:size="query.pageSize" :total="query.total" :disabled="loading" @change="load" />
+            <AppPagination v-model:page="query.page" v-model:size="query.pageSize" :total="query.total" :disabled="loading" @change="loadFromTop" />
           </el-card>
-        </div>
+        </template>
       </el-tab-pane>
     </el-tabs>
 
@@ -214,6 +214,7 @@ import StocktakeDifferenceDownload from './StocktakeDifferenceDownload.vue';
 import AppTable from '@/components/AppTable.vue';
 import AppPagination from '@/components/AppPagination.vue';
 import { useDebouncedSearch } from '@/composables/useDebouncedSearch';
+import { useTableViewport } from '@/composables/useTableViewport';
 import { useResponsive } from '@/composables/useResponsive';
 import { useUserStore } from '@/stores/user';
 import { newCreateRequestId } from '@/utils/idempotency';
@@ -292,7 +293,8 @@ function newListState() {
 }
 
 let listRequest = 0;
-const { schedule, cancel: cancelScheduledSearch } = useDebouncedSearch(load);
+const { table, loadFromTop } = useTableViewport(load);
+const { schedule, cancel: cancelScheduledSearch } = useDebouncedSearch(loadFromTop);
 watch(() => route.path === '/stocktake' ? route.query.tab === 'shutdown' ? 'shutdown' : 'daily' : undefined, (tab) => {
   cancelScheduledSearch();
   if (!tab) return;
@@ -337,7 +339,7 @@ function scheduleTextSearch(value: string) {
 function search() {
   cancelScheduledSearch();
   query.value.page = 1;
-  return load();
+  return loadFromTop();
 }
 function reset() {
   Object.assign(query.value, emptyFilters());
@@ -439,11 +441,6 @@ async function submitInitial(target: StocktakeTask) {
   vertical-align: middle;
 }
 .stocktake-tabs :deep(.el-tabs__header) { margin-bottom: 10px; }
-.stocktake-tab-content {
-  display: flex;
-  flex-direction: column;
-  gap: var(--hb-page-gap);
-}
 .stocktake-toolbar, .freeze-notice-content {
   display: flex;
   align-items: center;

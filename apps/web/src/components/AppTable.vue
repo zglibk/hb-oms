@@ -9,11 +9,13 @@ import { ElTable, ElTableColumn, type TableInstance } from 'element-plus';
  *    保证展开箭头/复选框始终位于最左侧；
  * 2. 带子项的记录行（tree / type="expand"）做手风琴：同层级最多展开一组。
  * 用法与 el-table 完全一致，额外属性/事件/列均原样透传。
+ * 列表页可用 viewport 配合通用卡片布局固定表头与滚动条。
  */
 export default defineComponent({
   name: 'AppTable',
   inheritAttrs: false,
   props: {
+    viewport: Boolean,
     /** 是否显示序号列 */
     serial: { type: Boolean, default: true },
     serialLabel: { type: String, default: '序号' },
@@ -135,7 +137,16 @@ export default defineComponent({
 
       return h(
         ElTable,
-        { ref: tableRef, ...attrs, onExpandChange },
+        {
+          ref: tableRef,
+          ...attrs,
+          ...(props.viewport ? {
+            class: [attrs.class, 'table-viewport'],
+            height: '100%',
+            scrollbarAlwaysOn: true,
+          } : {}),
+          onExpandChange,
+        },
         { default: () => cols, ...forwarded },
       );
     };

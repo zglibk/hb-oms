@@ -1,5 +1,5 @@
 <template>
-  <div class="page">
+  <div class="page page--table-viewport">
     <el-card shadow="never" class="filter-card">
       <el-form :inline="true" class="filter-bar" @submit.prevent="runKeywordSearch">
         <el-form-item label="关键字">
@@ -39,7 +39,7 @@
       </el-form>
     </el-card>
 
-    <el-card shadow="never">
+    <el-card shadow="never" class="table-viewport-card">
       <div class="toolbar">
         <el-button size="small" v-permission="'outsource:create'" type="primary" :icon="Plus" @click="openCreate">
           登记回厂
@@ -49,7 +49,7 @@
         </span>
       </div>
 
-      <app-table :data="list" v-loading="loading" border stripe :page="query.page" :page-size="query.pageSize">
+      <app-table ref="table" viewport :data="list" v-loading="loading" border stripe :page="query.page" :page-size="query.pageSize">
         <el-table-column label="回厂日期" width="92" fixed="left">
           <template #default="{ row }">
             {{ dateText(row.backDate) }}<audit-info mode="inline" :row="row" />
@@ -134,7 +134,7 @@
           </template>
         </el-table-column>
       </app-table>
-      <app-pagination class="pager" :total="total" v-model:page="query.page" v-model:size="query.pageSize" @change="load" />
+      <app-pagination class="pager" :total="total" v-model:page="query.page" v-model:size="query.pageSize" @change="loadFromTop" />
     </el-card>
 
     <!-- 编辑单条：锚点、边别与订单侧快照不可改，只改加工商/日期/表面处理/数量口径/备注 -->
@@ -252,6 +252,7 @@ import {
 } from '@/composables/useOutsourceEntry';
 import { loadDict } from '@/composables/useDict';
 import { useDebouncedSearch } from '@/composables/useDebouncedSearch';
+import { useTableViewport } from '@/composables/useTableViewport';
 import { useFeatureFlags } from '@/composables/useFeatureFlags';
 import AppTable from '@/components/AppTable.vue';
 import AppPagination from '@/components/AppPagination.vue';
@@ -314,9 +315,10 @@ async function load() {
     loading.value = false;
   }
 }
+const { table, loadFromTop } = useTableViewport(load);
 function reload() {
   query.page = 1;
-  load();
+  loadFromTop();
 }
 const { schedule: scheduleKeywordSearch, flush: runKeywordSearch } = useDebouncedSearch(reload);
 load();

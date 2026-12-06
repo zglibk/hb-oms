@@ -1,5 +1,5 @@
 <template>
-  <div class="page">
+  <div class="page page--table-viewport">
     <el-card shadow="never" class="filter-card">
       <el-form :inline="true" class="filter-bar" @submit.prevent="runKeywordSearch">
         <el-form-item label="关键字">
@@ -45,30 +45,47 @@
       </el-form>
     </el-card>
 
-    <el-card shadow="never">
+    <el-card shadow="never" class="table-viewport-card">
       <div class="tip-bar">
         <el-icon><InfoFilled /></el-icon>
         装配按<b>产品</b>跟踪（装出来的是整套滑轨），一个产品可分多批录入；填了「实际完成时间」即视为该批完成，其数量计入成品入库的可入库量。
       </div>
-      <app-table :data="list" v-loading="loading" border stripe :page="query.page" :page-size="query.pageSize" row-key="orderProductId">
-        <el-table-column label="订单编号" width="130" fixed="left" show-overflow-tooltip>
+      <app-table
+        ref="table"
+        viewport
+        :data="list"
+        v-loading="loading"
+        border
+        stripe
+        :serial-width="48"
+        :page="query.page"
+        :page-size="query.pageSize"
+        row-key="orderProductId"
+      >
+        <el-table-column label="订单编号" width="106" fixed="left" show-overflow-tooltip>
           <template #default="{ row }">
             {{ row.productionNo || row.orderNo || '—' }}<audit-info mode="inline" :row="row" />
           </template>
         </el-table-column>
-        <el-table-column :label="customerNameHidden ? '客户代码' : '客户'" prop="customerName" min-width="120" class-name="col-left" show-overflow-tooltip>
+        <el-table-column :label="customerNameHidden ? '客户代码' : '客户'" prop="customerName" :min-width="customerNameHidden ? 80 : 106" class-name="col-left" show-overflow-tooltip>
           <template #default="{ row }">{{ displayCustomer(row) || '—' }}</template>
         </el-table-column>
-        <el-table-column label="产品代码" width="110" show-overflow-tooltip>
+        <el-table-column label="产品代码" width="76" show-overflow-tooltip>
           <template #default="{ row }">{{ sanitizeItemCode(row.itemNo) || '—' }}</template>
         </el-table-column>
-        <el-table-column label="产品名称" min-width="150" prop="productName" class-name="col-left" show-overflow-tooltip>
+        <el-table-column label="产品名称" min-width="100" prop="productName" class-name="col-left" show-overflow-tooltip>
           <template #default="{ row }">{{ row.productName || '—' }}</template>
         </el-table-column>
-        <el-table-column label="规格" width="110" align="center">
+        <el-table-column label="组类型" prop="groupTypeLabel" width="64" align="center" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.groupTypeLabel || '—' }}</template>
+        </el-table-column>
+        <el-table-column label="规格" width="68" align="center" show-overflow-tooltip>
           <template #default="{ row }">{{ row.dimensionText || '—' }}</template>
         </el-table-column>
-        <el-table-column label="装配车间" width="100" align="center">
+        <el-table-column label="表面处理" prop="surfaceType" width="76" align="center" show-overflow-tooltip>
+          <template #default="{ row }">{{ labelOf(surfaceDict, row.surfaceType) || '—' }}</template>
+        </el-table-column>
+        <el-table-column label="装配车间" width="76" align="center" show-overflow-tooltip>
           <template #default="{ row }">
             <color-tag v-if="row.assemblyWorkshops?.length" :seed="row.assemblyWorkshops.join(',')">
               {{ dictLabels(workshopDict, row.assemblyWorkshops) }}
@@ -76,29 +93,29 @@
             <span v-else>—</span>
           </template>
         </el-table-column>
-        <el-table-column label="订单数(支)" prop="qtyPcs" width="100" align="center" />
-        <el-table-column label="已完成(支)" width="100" align="center">
+        <el-table-column label="订单数(支)" prop="qtyPcs" width="76" align="center" />
+        <el-table-column label="已完成(支)" width="78" align="center">
           <template #default="{ row }">
             <span :class="{ 'num-ok': row.doneQty > 0 }">{{ row.doneQty }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="未装配(支)" width="100" align="center">
+        <el-table-column label="未装配(支)" width="78" align="center">
           <template #default="{ row }">
             <span :class="pendingClass(row)">{{ row.pendingQty }}</span>
           </template>
         </el-table-column>
         <!-- 生产入库不含期初（与入库闸门同口径），故可能小于台账「完成数」；销售出库与台账「成品出货」同口径 -->
-        <el-table-column label="生产入库(支)" prop="inboundQty" width="105" align="center" />
-        <el-table-column label="销售出库(支)" prop="outboundQty" width="105" align="center" />
-        <el-table-column label="批次" width="70" align="center">
+        <el-table-column label="生产入库(支)" prop="inboundQty" width="84" align="center" />
+        <el-table-column label="销售出库(支)" prop="outboundQty" width="84" align="center" />
+        <el-table-column label="批次" width="52" align="center">
           <template #default="{ row }">{{ row.batchCount }}</template>
         </el-table-column>
-        <el-table-column label="待完成计划日" width="120" align="center">
+        <el-table-column label="待完成计划日" width="96" align="center">
           <template #default="{ row }">
             <span :class="{ 'num-overdue': row.overdue }">{{ dateText(row.nextPlanDate) }}</span>
           </template>
         </el-table-column>
-        <el-table-column label="交期" width="105" align="center">
+        <el-table-column label="交期" width="86" align="center">
           <template #default="{ row }">{{ dateText(row.deliveryDate) }}</template>
         </el-table-column>
         <el-table-column label="装配进度" width="130" align="center">
@@ -107,7 +124,7 @@
             <el-tag v-if="row.overdue" size="small" type="danger" class="ml4">逾期</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="110" fixed="right" align="center">
+        <el-table-column label="操作" width="86" fixed="right" align="center">
           <template #default="{ row }">
             <app-actions>
               <el-button
@@ -118,7 +135,7 @@
           </template>
         </el-table-column>
       </app-table>
-      <app-pagination class="pager" :total="total" v-model:page="query.page" v-model:size="query.pageSize" @change="load" />
+      <app-pagination class="pager" :total="total" v-model:page="query.page" v-model:size="query.pageSize" @change="loadFromTop" />
     </el-card>
   </div>
 </template>
@@ -129,9 +146,10 @@ import { onActivated, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { Search, Tools, InfoFilled, Download, RefreshLeft } from '@element-plus/icons-vue';
 import { getAssemblyList, downloadAssemblyExport, type AssemblyGroupRow } from '@/api/assembly';
-import { sanitizeItemCode } from '@/constants/dict';
+import { labelOf, sanitizeItemCode } from '@/constants/dict';
 import { loadDict } from '@/composables/useDict';
 import { useDebouncedSearch } from '@/composables/useDebouncedSearch';
+import { useTableViewport } from '@/composables/useTableViewport';
 import { useExcelExport } from '@/composables/useExcelExport';
 import AppTable from '@/components/AppTable.vue';
 import AppPagination from '@/components/AppPagination.vue';
@@ -151,7 +169,7 @@ const query = reactive({
   pageSize: 20,
   keyword: '',
   workshop: undefined as string | undefined,
-  onlyUnfinished: false,
+  onlyUnfinished: true,
   onlyOverdue: false,
 });
 const deliveryRange = ref<[string, string] | null>(defaultDeliveryDateRange());
@@ -159,6 +177,10 @@ const deliveryRange = ref<[string, string] | null>(defaultDeliveryDateRange());
 const workshopDict = ref<Array<{ label: string; value: string }>>([]);
 loadDict('assembly_workshop').then((rows: any[]) => {
   workshopDict.value = rows.map((r) => ({ label: r.dictLabel, value: r.dictValue }));
+});
+const surfaceDict = ref<Array<{ label: string; value: string }>>([]);
+loadDict('surface_type').then((rows) => {
+  surfaceDict.value = rows.map((r) => ({ label: r.dictLabel, value: r.dictValue }));
 });
 
 async function load() {
@@ -175,9 +197,10 @@ async function load() {
     loading.value = false;
   }
 }
+const { table, loadFromTop } = useTableViewport(load);
 function reload() {
   query.page = 1;
-  load();
+  loadFromTop();
 }
 const { schedule: scheduleKeywordSearch, flush: runKeywordSearch } = useDebouncedSearch(reload);
 function resetFilters() {
@@ -185,7 +208,7 @@ function resetFilters() {
     page: 1,
     keyword: '',
     workshop: undefined,
-    onlyUnfinished: false,
+    onlyUnfinished: true,
     onlyOverdue: false,
   });
   deliveryRange.value = defaultDeliveryDateRange();

@@ -1,8 +1,8 @@
 <template>
-  <div class="page">
-    <el-tabs v-model="activeTab" class="ps-tabs">
+  <div class="page page--table-viewport">
+    <el-tabs v-model="activeTab" class="ps-tabs table-viewport-tabs">
       <!-- ==================== Tab1 产品汇总（累计口径） ==================== -->
-      <el-tab-pane label="产品汇总" name="summary">
+      <el-tab-pane label="产品汇总" name="summary" class="page page--table-viewport">
         <!-- 查询条件：常用条件固定一行，其余折叠到「更多」（开关见 FilterMoreToggle） -->
         <el-card shadow="never" class="filter-card">
           <el-form :inline="true" class="filter-bar" @submit.prevent="runSummarySearch">
@@ -74,7 +74,7 @@
         </el-card>
 
         <!-- 汇总卡：当前筛选的整体口径（不受分页影响） -->
-        <div class="sum-bar">
+        <div class="table-viewport-summary">
           <app-stat-card color="slate" :value="sSummary.kinds" label="产品款数">
             <template #icon><el-icon><Collection /></el-icon></template>
           </app-stat-card>
@@ -92,7 +92,7 @@
           </app-stat-card>
         </div>
 
-        <el-card shadow="never">
+        <el-card shadow="never" class="table-viewport-card">
           <div class="tip-bar">
             <div class="tip-bar__left">
               <el-icon><InfoFilled /></el-icon>
@@ -110,6 +110,8 @@
             </div>
           </div>
           <app-table
+            ref="summaryTable"
+            viewport
             :data="sList" v-loading="sLoading" border stripe
             :serial-width="48"
             :page="sQuery.page" :page-size="sQuery.pageSize" row-key="key"
@@ -212,13 +214,13 @@
           </app-table>
           <app-pagination
             class="pager" :total="sTotal"
-            v-model:page="sQuery.page" v-model:size="sQuery.pageSize" @change="loadSummary"
+            v-model:page="sQuery.page" v-model:size="sQuery.pageSize" @change="loadSummaryFromTop"
           />
         </el-card>
       </el-tab-pane>
 
       <!-- ==================== Tab2 出入库汇总（期间进销存） ==================== -->
-      <el-tab-pane label="出入库汇总" name="period">
+      <el-tab-pane label="出入库汇总" name="period" class="page page--table-viewport">
         <el-card shadow="never" class="filter-card">
           <el-form :inline="true" class="filter-bar" @submit.prevent="runPeriodSearch">
             <el-form-item label="单据日期" required>
@@ -272,7 +274,7 @@
           </Transition>
         </el-card>
 
-        <div class="sum-bar">
+        <div class="table-viewport-summary">
           <app-stat-card color="slate" :value="pSummary.totalOpening" label="期初结存(支)">
             <template #icon><el-icon><Coin /></el-icon></template>
           </app-stat-card>
@@ -287,7 +289,7 @@
           </app-stat-card>
         </div>
 
-        <el-card shadow="never">
+        <el-card shadow="never" class="table-viewport-card">
           <div class="tip-bar">
             <div class="tip-bar__left">
               <el-icon><InfoFilled /></el-icon>
@@ -305,6 +307,8 @@
             </div>
           </div>
           <app-table
+            ref="periodTable"
+            viewport
             :data="pList" v-loading="pLoading" border stripe
             :serial-width="48"
             :page="pQuery.page" :page-size="pQuery.pageSize" row-key="key"
@@ -408,7 +412,7 @@
           </app-table>
           <app-pagination
             class="pager" :total="pTotal"
-            v-model:page="pQuery.page" v-model:size="pQuery.pageSize" @change="loadPeriod"
+            v-model:page="pQuery.page" v-model:size="pQuery.pageSize" @change="loadPeriodFromTop"
           />
         </el-card>
       </el-tab-pane>
@@ -443,6 +447,7 @@ import {
 import { getAllCustomers, type CustomerItem } from '@/api/customer';
 import { useExcelExport } from '@/composables/useExcelExport';
 import { useDebouncedSearch } from '@/composables/useDebouncedSearch';
+import { useTableViewport } from '@/composables/useTableViewport';
 import {
   PRODUCT_TYPE_OPTIONS,
   FINISHED_BIZ_TYPE_OPTIONS,
@@ -557,9 +562,10 @@ async function loadSummary() {
     sLoading.value = false;
   }
 }
+const { table: summaryTable, loadFromTop: loadSummaryFromTop } = useTableViewport(loadSummary);
 function reloadSummary() {
   sQuery.page = 1;
-  loadSummary();
+  loadSummaryFromTop();
 }
 const { schedule: scheduleSummaryKeywordSearch, flush: runSummarySearch } = useDebouncedSearch(reloadSummary);
 function resetSummaryFilters() {
@@ -625,9 +631,10 @@ async function loadPeriod() {
     pLoading.value = false;
   }
 }
+const { table: periodTable, loadFromTop: loadPeriodFromTop } = useTableViewport(loadPeriod);
 function reloadPeriod() {
   pQuery.page = 1;
-  loadPeriod();
+  loadPeriodFromTop();
 }
 const { schedule: schedulePeriodKeywordSearch, flush: runPeriodSearch } = useDebouncedSearch(reloadPeriod);
 function resetPeriodFilters() {
@@ -721,12 +728,6 @@ export default { name: 'ProductSummary' };
 </script>
 
 <style scoped lang="scss">
-.sum-bar {
-  display: flex;
-  gap: 16px;
-  flex-wrap: wrap;
-  margin: 4px 0;
-}
 /* 客户下拉右侧的客户编码用内联样式（下拉面板 teleport 到 body，scoped 够不到） */
 .pager { margin-top: 12px; }
 /* 页签本体不带卡片底，内容区沿用各自的 el-card（与系统配置页的 Tab 用法一致） */
