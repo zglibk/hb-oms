@@ -9,6 +9,7 @@ interface IdempotencyOptions<T extends Record<string, unknown>> {
   user: CurrentUserPayload;
   payload: unknown;
   work: (manager: EntityManager) => Promise<T>;
+  authorizeReplay?: (manager: EntityManager, result: NoInfer<T>) => Promise<void>;
   isolation?: 'READ UNCOMMITTED' | 'READ COMMITTED' | 'REPEATABLE READ' | 'SERIALIZABLE';
 }
 
@@ -71,10 +72,9 @@ export class IdempotencyService {
         if (!existing.completed_at || !existing.result_json) {
           throw new ConflictException('相同请求正在处理中，请稍后重试');
         }
-        return {
-          ...(JSON.parse(existing.result_json) as T),
-          deduplicated: true,
-        };
+        const result = JSON.parse(existing.result_json) as T;
+        await options.authorizeReplay?.(manager, result);
+        return { ...result, deduplicated: true };
       }
 
       const result = await options.work(manager);

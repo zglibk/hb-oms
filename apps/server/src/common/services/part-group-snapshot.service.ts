@@ -1,3 +1,4 @@
+import { orderOwnerFilter } from '../utils/order-read-scope.util';
 import { Injectable } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
 import { ORDER_STATUS, formatDimension } from '@hb-oms/shared';
@@ -71,7 +72,7 @@ export class PartGroupSnapshotService {
   async load(
     mgr: EntityManager | null,
     groupIds: number[],
-    opts: { includeCancelledOrder?: boolean } = {},
+    opts: { includeCancelledOrder?: boolean; orderOwnerId?: number | null } = {},
   ): Promise<Map<number, PartGroupSnapshot>> {
     const map = new Map<number, PartGroupSnapshot>();
     const ids = [...new Set(groupIds.filter((v) => Number.isInteger(v) && v > 0))];
@@ -85,6 +86,7 @@ export class PartGroupSnapshotService {
       params.push(ORDER_STATUS.CANCELLED);
     }
 
+    const owner = orderOwnerFilter(opts.orderOwnerId ?? null);
     const rows: any[] = await runner.query(
       `SELECT g.id                AS group_id,
               g.order_id          AS order_id,
@@ -118,8 +120,8 @@ export class PartGroupSnapshotService {
          FROM t_order_part_group g
          JOIN t_order_product p ON p.id = g.order_product_id
          JOIN t_order o         ON o.id = g.order_id
-        WHERE g.id IN (${ids.map(() => '?').join(',')})${orderFilter}`,
-      params,
+        WHERE g.id IN (${ids.map(() => '?').join(',')})${orderFilter}${owner.sql}`,
+      [...params, ...owner.params],
     );
 
     rows.forEach((r) => {
@@ -159,7 +161,7 @@ export class PartGroupSnapshotService {
   async loadOne(
     mgr: EntityManager | null,
     groupId: number,
-    opts: { includeCancelledOrder?: boolean } = {},
+    opts: { includeCancelledOrder?: boolean; orderOwnerId?: number | null } = {},
   ): Promise<PartGroupSnapshot | null> {
     const map = await this.load(mgr, [groupId], opts);
     return map.get(groupId) ?? null;

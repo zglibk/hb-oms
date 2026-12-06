@@ -32,6 +32,7 @@ import { OrderProduct } from './entities/order-product.entity';
 import { OrderPartGroup } from './entities/order-part-group.entity';
 import { OrderPart } from './entities/order-part.entity';
 import { Customer } from '../customer/entities/customer.entity';
+import { orderOwnerFilter, orderOwnerId } from '../../common/utils/order-read-scope.util';
 import {
   CreateOrderDto,
   CreateOrderPartGroupDto,
@@ -99,15 +100,17 @@ export class OrderService {
   /* ==================== 查询 ==================== */
 
   /** 订单里实际出现过的业务员 / 跟单员姓名（去重、去空、按拼音排序），给列表查询区下拉用 */
-  async staffOptions(): Promise<{ salesmen: string[]; merchandisers: string[] }> {
+  async staffOptions(user: CurrentUserPayload): Promise<{ salesmen: string[]; merchandisers: string[] }> {
+    const owner = orderOwnerFilter(orderOwnerId(user), 't_order');
     const distinct = async (col: 'salesman' | 'merchandiser') => {
       // 去重放子查询、外层再按拼音（gbk）排序：MySQL 8 的 DISTINCT 不允许按结果列之外的表达式排序
       const rows: Array<{ name: string }> = await this.dataSource.query(
         `SELECT name FROM (
            SELECT DISTINCT TRIM(${col}) AS name FROM t_order
-            WHERE ${col} IS NOT NULL AND TRIM(${col}) <> ''
+            WHERE ${col} IS NOT NULL AND TRIM(${col}) <> ''${owner.sql}
          ) t
          ORDER BY CONVERT(name USING gbk)`,
+        owner.params,
       );
       return rows.map((r) => r.name);
     };
@@ -115,11 +118,13 @@ export class OrderService {
     return { salesmen, merchandisers };
   }
 
-  /** 列表；传入 user 时每行带 `canModify`（前端据此禁用编辑/删除按钮，服务端 update/remove 另有硬校验） */
-  async findList(query: QueryOrderDto, user?: CurrentUserPayload) {
+  /** 列表每行附带 `canModify`，供前端禁用编辑与删除按钮。 */
+  async findList(query: QueryOrderDto, user: CurrentUserPayload) {
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? 20;
     const qb = this.orderRepo.createQueryBuilder('o');
+    const owner = orderOwnerId(user);
+    if (owner !== null) qb.andWhere('o.creatorId = :owner', { owner });
     if (query.status != null) qb.andWhere('o.status = :st', { st: query.status });
     if (query.poNo) qb.andWhere('o.poNo = :poNo', { poNo: query.poNo });
     if (query.dateFrom) qb.andWhere('o.orderDate >= :df', { df: query.dateFrom });
@@ -202,9 +207,7 @@ export class OrderService {
       productsByOrder.set(p.orderId, arr);
     });
 
-    const modifiable = user
-      ? await this.ownership.canModifyMany('order', orders, user)
-      : orders.map(() => false);
+    const modifiable = await this.ownership.canModifyMany('order', orders, user);
     const list = orders.map((o, i) =>
       Object.assign(o, { products: productsByOrder.get(o.id) ?? [], canModify: modifiable[i] }),
     );
@@ -217,11 +220,11 @@ export class OrderService {
   }
 
   /**
-   * 详情。传入 user 时附带 `editGuard`（编辑页据此锁字段、决定能否保存）：
+   * 详情附带 `editGuard`，供编辑页锁字段与保存按钮：
    * 只有订单创建人与订单修改主管角色能改（RecordOwnershipService）；被下游引用后还只能「更正」、不能动结构。
    */
-  async findOne(id: number, user?: CurrentUserPayload) {
-    const detail = await this.loadDetail(id);
+  async findOne(id: number, user: CurrentUserPayload) {
+    const detail = await this.loadDetail(id, user);
     const refs = await this.loadRefs(this.dataSource, id);
     const referenced = refTotal(refs.counts) > 0;
     const zero: RefCounts = { outsource: 0, assembly: 0, finished: 0 };
@@ -233,20 +236,22 @@ export class OrderService {
       editGuard: {
         referenced,
         refCounts: refs.counts,
-        canEdit: user ? await this.ownership.canModify('order', detail, user) : false,
+        canEdit: await this.ownership.canModify('order', detail, user),
         /** 谁能改（提示文案），如「订单创建人（张三）或业务经理」 */
         editors: await this.ownership.editorsText('order', detail),
       },
     });
   }
 
-  private async loadDetail(id: number) {
+  private async loadDetail(id: number, user: CurrentUserPayload) {
     // otherReq 实体上标了 select:false（列表不拉富文本正文），详情须显式补选
-    const order = await this.orderRepo
+    const query = this.orderRepo
       .createQueryBuilder('o')
       .addSelect('o.otherReq')
-      .where('o.id = :id', { id })
-      .getOne();
+      .where('o.id = :id', { id });
+    const owner = orderOwnerId(user);
+    if (owner !== null) query.andWhere('o.creatorId = :owner', { owner });
+    const order = await query.getOne();
     if (!order) throw new NotFoundException('订单不存在');
     const products = await this.productRepo.find({ where: { orderId: id }, order: { sort: 'ASC', id: 'ASC' } });
     const groups = await this.groupRepo.find({ where: { orderId: id }, order: { sort: 'ASC', id: 'ASC' } });
@@ -359,7 +364,7 @@ export class OrderService {
 
     const result = await this.dataSource.transaction(async (mgr) => {
       // 锁订单头：两人同时保存同一张单时串行化，免得各按旧行 ID 比对、互删对方新增的行
-      const order = await this.lockOrder(mgr, id);
+      const order = await this.lockOrder(mgr, id, user);
       if (order.status === ORDER_STATUS.CANCELLED) {
         throw new BadRequestException('订单已作废，不能编辑');
       }
@@ -948,7 +953,7 @@ export class OrderService {
   /** 完结（台账口径不锁单据，§3.1） */
   async finish(id: number, user: CurrentUserPayload) {
     return this.dataSource.transaction(async (mgr) => {
-      const order = await this.lockOrder(mgr, id);
+      const order = await this.lockOrder(mgr, id, user);
       if (order.status !== ORDER_STATUS.ACTIVE) {
         throw new BadRequestException('仅进行中的订单可完结');
       }
@@ -962,7 +967,7 @@ export class OrderService {
 
   async reopen(id: number, user: CurrentUserPayload) {
     return this.dataSource.transaction(async (mgr) => {
-      const order = await this.lockOrder(mgr, id);
+      const order = await this.lockOrder(mgr, id, user);
       if (order.status !== ORDER_STATUS.FINISHED) {
         throw new BadRequestException('仅已完结的订单可重开');
       }
@@ -990,7 +995,7 @@ export class OrderService {
    */
   async remove(id: number, user: CurrentUserPayload) {
     const orderNo = await this.dataSource.transaction(async (mgr) => {
-      const order = await this.lockOrder(mgr, id);
+      const order = await this.lockOrder(mgr, id, user);
       await this.ownership.assertCanModify('order', order, user, '删除');
       const refs = await this.loadRefs(mgr, id);
       if (refTotal(refs.counts) > 0) {
@@ -1009,13 +1014,15 @@ export class OrderService {
     return { id, orderNo };
   }
 
-  private async lockOrder(mgr: EntityManager, id: number): Promise<Order> {
-    const order = await mgr
+  private async lockOrder(mgr: EntityManager, id: number, user: CurrentUserPayload): Promise<Order> {
+    const query = mgr
       .getRepository(Order)
       .createQueryBuilder('o')
       .setLock('pessimistic_write')
-      .where('o.id = :id', { id })
-      .getOne();
+      .where('o.id = :id', { id });
+    const owner = orderOwnerId(user);
+    if (owner !== null) query.andWhere('o.creatorId = :owner', { owner });
+    const order = await query.getOne();
     if (!order) throw new NotFoundException('订单不存在');
     return order;
   }

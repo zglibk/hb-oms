@@ -11,6 +11,7 @@ import {
 } from '../decorators/permissions.decorator';
 import { CurrentUserPayload } from '../decorators/current-user.decorator';
 import { SUPER_ADMIN_ROLE_CODE, SUPER_ADMIN_USERNAME } from '@hb-oms/shared';
+import { orderOwnerId } from '../utils/order-read-scope.util';
 
 /**
  * 功能权限守卫（文档 7.2 接口权限）——真正的权限边界。
@@ -52,6 +53,13 @@ export class PermissionGuard implements CanActivate {
     }
     if (requiredAny?.length && !requiredAny.some((p) => owned.has(p))) {
       throw new ForbiddenException('无操作权限');
+    }
+    // 盘点凭证和全厂操作日志会包含其他订单，需具备全量订单查看范围。
+    const requiresFullOrderScope = [...(requiredAll ?? []), ...(requiredAny ?? [])].some(
+      (permission) => permission === 'stocktake' || permission.startsWith('stocktake:') || permission === 'system:log',
+    );
+    if (requiresFullOrderScope && orderOwnerId(user) !== null) {
+      throw new ForbiddenException('此功能需要全量订单查看权限');
     }
     return true;
   }

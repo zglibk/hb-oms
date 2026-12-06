@@ -1,3 +1,4 @@
+import { orderOwnerFilter } from '../utils/order-read-scope.util';
 import { Injectable } from '@nestjs/common';
 import { DataSource, EntityManager } from 'typeorm';
 import {
@@ -87,7 +88,7 @@ export class ProductSnapshotService {
   async load(
     mgr: EntityManager | null,
     productIds: number[],
-    opts: { includeCancelledOrder?: boolean } = {},
+    opts: { includeCancelledOrder?: boolean; orderOwnerId?: number | null } = {},
   ): Promise<Map<number, ProductSnapshot>> {
     const map = new Map<number, ProductSnapshot>();
     const ids = [...new Set(productIds.filter((v) => Number.isInteger(v) && v > 0))];
@@ -101,6 +102,7 @@ export class ProductSnapshotService {
       params.push(ORDER_STATUS.CANCELLED);
     }
 
+    const owner = orderOwnerFilter(opts.orderOwnerId ?? null);
     const rows: any[] = await runner.query(
       `SELECT p.id                AS product_id,
               p.order_id          AS order_id,
@@ -130,8 +132,8 @@ export class ProductSnapshotService {
               o.production_no     AS production_no
          FROM t_order_product p
          JOIN t_order o ON o.id = p.order_id
-        WHERE p.id IN (${ids.map(() => '?').join(',')})${orderFilter}`,
-      params,
+        WHERE p.id IN (${ids.map(() => '?').join(',')})${orderFilter}${owner.sql}`,
+      [...params, ...owner.params],
     );
 
     rows.forEach((r) => {
@@ -178,7 +180,7 @@ export class ProductSnapshotService {
   async loadOne(
     mgr: EntityManager | null,
     productId: number,
-    opts: { includeCancelledOrder?: boolean } = {},
+    opts: { includeCancelledOrder?: boolean; orderOwnerId?: number | null } = {},
   ): Promise<ProductSnapshot | null> {
     const map = await this.load(mgr, [productId], opts);
     return map.get(productId) ?? null;

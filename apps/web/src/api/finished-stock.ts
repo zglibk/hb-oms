@@ -25,6 +25,8 @@ export interface FinishedItemRow {
   railSection: string | null;
   dimensionText: string | null;
   dimensionMm: number | null;
+  /** 列表展开明细所用的订单部件组料厚，按组序去重后并列。 */
+  materialThickness?: string | null;
   surfaceType: string | null;
   color: string | null;
   /** 边别：含卡口 left/right，其余 '' */
@@ -158,6 +160,8 @@ export interface FinishedDocQuery {
   page?: number;
   pageSize?: number;
   keyword?: string;
+  dimensionMm?: number;
+  dimensionInch?: number;
   bizType?: string;
   direction?: number;
   status?: number;

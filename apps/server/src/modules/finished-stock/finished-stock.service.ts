@@ -1,7 +1,8 @@
+import { orderOwnerFilter, orderOwnerId, ownedOrderSql } from '../../common/utils/order-read-scope.util';
 import { CustomerDisplayService, orderCustomerCodeSql, type CustomerReference } from '../../common/services/customer-display.service';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, EntityManager, In, Repository } from 'typeorm';
+import { DataSource, EntityManager, Repository } from 'typeorm';
 import {
   DIMENSION_UNIT,
   FINISHED_BIZ_TYPE,
@@ -20,7 +21,9 @@ import {
   productSideQtyRows,
   sideLabel,
   sanitizeItemCode,
+  toMm,
 } from '@hb-oms/shared';
+import { keywordContainsSql, splitSearchKeywords } from '../../common/utils/keyword-search.util';
 import { FinishedDoc } from './entities/finished-doc.entity';
 import { FinishedItem } from './entities/finished-item.entity';
 import { FinishedBalance } from './entities/finished-balance.entity';
@@ -123,50 +126,72 @@ export class FinishedStockService {
 
   /* ==================== 查询 ==================== */
 
-  /** 列表；传入 user 时每行带 `canModify`（草稿的编辑 / 作废 / 确认按钮据此禁用，服务端另有硬校验） */
-  async findList(query: QueryFinishedDocDto, user?: CurrentUserPayload) {
+  /** 列表每行附带 `canModify`，供前端禁用草稿的编辑、作废与确认按钮。 */
+  async findList(query: QueryFinishedDocDto, user: CurrentUserPayload) {
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? 20;
     const qb = this.docRepo.createQueryBuilder('d');
+    const owner = orderOwnerId(user);
+    if (owner !== null) qb.andWhere(this.ownedDocSql('d.id', ':owner'), { owner });
     if (query.bizType) qb.andWhere('d.bizType = :bt', { bt: query.bizType });
     if (query.direction != null) qb.andWhere('d.direction = :dir', { dir: query.direction });
     if (query.status != null) qb.andWhere('d.status = :st', { st: query.status });
     if (query.dateFrom) qb.andWhere('d.docDate >= :df', { df: query.dateFrom });
     if (query.dateTo) qb.andWhere('d.docDate <= :dt', { dt: query.dateTo });
-    if (query.keyword) {
+    let dimensionMm = query.dimensionMm;
+    if (query.dimensionInch != null) {
+      if (dimensionMm != null) throw new BadRequestException('产品规格只能选择一种单位');
+      const { inchToMm } = await this.systemConfig.getFeatureFlags();
+      dimensionMm = toMm(query.dimensionInch, DIMENSION_UNIT.INCH, inchToMm);
+      if (dimensionMm < 1 || dimensionMm > 2147483647) throw new BadRequestException('产品规格超出可查询范围');
+    }
+    if (dimensionMm != null) {
       qb.andWhere(
-        `(d.docNo LIKE :kw
-          OR d.id IN (SELECT i.doc_id FROM t_finished_item i LEFT JOIN t_order o ON o.id = i.order_id
-                       WHERE i.order_no LIKE :kw OR i.customer_name LIKE :kw
-                          OR i.production_no LIKE :kw OR i.item_no LIKE :kw
-                          OR i.product_name LIKE :kw OR i.product_model LIKE :kw OR ${orderCustomerCodeSql()} LIKE :kw))`,
-        { kw: `%${query.keyword}%` },
+        `EXISTS (SELECT 1 FROM t_finished_item i WHERE i.doc_id = d.id AND i.dimension_mm = :dimensionMm)`,
+        { dimensionMm },
       );
     }
+    splitSearchKeywords(query.keyword).forEach((term, index) => {
+      const key = `keyword${index}`;
+      const match = (column: string) => keywordContainsSql(column, `:${key}`);
+      const itemMatches = [
+        'i.order_no', 'i.customer_name', 'i.production_no', 'i.item_no', 'i.product_name',
+        'i.product_model', orderCustomerCodeSql(),
+      ].map(match).join(' OR ');
+      qb.andWhere(
+        `(${match('d.docNo')} OR EXISTS (
+          SELECT 1 FROM t_finished_item i LEFT JOIN t_order o ON o.id = i.order_id
+          WHERE i.doc_id = d.id AND (${itemMatches})
+        ))`,
+        { [key]: term },
+      );
+    });
     qb.orderBy('d.id', 'DESC').skip((page - 1) * pageSize).take(pageSize);
     const [docs, total] = await qb.getManyAndCount();
 
     const docIds = docs.map((d) => d.id);
     const items = docIds.length
-      ? await this.itemRepo.find({ where: { docId: In(docIds) }, order: { sort: 'ASC', id: 'ASC' } })
+      ? await this.loadVisibleItems(docIds, owner)
       : [];
-    const itemSnapshots = await this.productSnapshot.load(
-      null,
-      items.map((it) => it.orderProductId),
-      { includeCancelledOrder: true },
-    );
+    const productIds = items.map((it) => it.orderProductId);
+    const [itemSnapshots, thicknessByProduct] = await Promise.all([
+      this.productSnapshot.load(null, productIds, { includeCancelledOrder: true }),
+      this.loadThicknessByProduct(productIds),
+    ]);
     const byDoc = new Map<number, FinishedItem[]>();
     items.forEach((it) => {
       const arr = byDoc.get(it.docId) ?? [];
       arr.push(Object.assign(it, {
         groupTypes: itemSnapshots.get(it.orderProductId)?.groupTypes ?? [],
+        materialThickness: thicknessByProduct.get(it.orderProductId) ?? null,
       }));
       byDoc.set(it.docId, arr);
     });
 
-    const modifiable = user ? await this.ownership.canModifyMany('finished', docs, user) : docs.map(() => false);
+    const visibleDocs = owner === null ? docs : docs.filter((doc) => byDoc.has(doc.id));
+    const modifiable = await this.ownership.canModifyMany('finished', visibleDocs, user);
     return {
-      list: docs.map((d, i) => {
+      list: visibleDocs.map((d, i) => {
         const its = byDoc.get(d.id) ?? [];
         return Object.assign(d, {
           items: its,
@@ -181,11 +206,12 @@ export class FinishedStockService {
     };
   }
 
-  /** 详情；传入 user 时附带 `canModify` 与 `editors`（草稿编辑页据此只读并提示找谁改） */
-  async findOne(id: number, user?: CurrentUserPayload) {
-    const doc = await this.docRepo.findOne({ where: { id } });
-    if (!doc) throw new NotFoundException('单据不存在');
-    const rawItems = await this.itemRepo.find({ where: { docId: id }, order: { sort: 'ASC', id: 'ASC' } });
+  /** 详情附带 `canModify` 与 `editors`，供草稿编辑页展示修改权限。 */
+  async findOne(id: number, user: CurrentUserPayload) {
+    const owner = orderOwnerId(user);
+    const doc = await this.mustGet(id, owner);
+    const rawItems = await this.loadVisibleItems([id], owner);
+    if (owner !== null && !rawItems.length) throw new NotFoundException('单据不存在');
     const items = doc.bizType === FINISHED_BIZ_TYPE.SALE_OUTBOUND
       ? await this.customerDisplay.attachDeliveryCustomerNames(rawItems)
       : rawItems;
@@ -197,7 +223,7 @@ export class FinishedStockService {
     // 已被红字冲销的数量（按原明细行聚合），供界面显示可再冲销余量
     const reversed = await this.loadReversedQty(items.map((it) => it.id));
     return Object.assign(doc, {
-      canModify: user ? await this.ownership.canModify('finished', doc, user) : false,
+      canModify: await this.ownership.canModify('finished', doc, user),
       editors: await this.ownership.editorsText('finished', doc),
       items: items.map((it) =>
         Object.assign(it, {
@@ -222,9 +248,9 @@ export class FinishedStockService {
    * 出库明细缺的四个字段（PO#/物料编码/产品名称/产品要求描述/订单单位）不在快照里，
    * 这里 JOIN 订单侧实时取：送货单是只读展示，不落库，不构成新的快照口径。
    */
-  async buildDeliveryNote(id: number) {
-    const doc = await this.docRepo.findOne({ where: { id } });
-    if (!doc) throw new NotFoundException('单据不存在');
+  async buildDeliveryNote(id: number, user: CurrentUserPayload) {
+    const owner = orderOwnerId(user);
+    const doc = await this.mustGet(id, owner);
     if (doc.bizType !== FINISHED_BIZ_TYPE.SALE_OUTBOUND) {
       throw new BadRequestException(
         '只有「销售出库」单可以打印送货单（生产入库 / 期初 / 红字冲销单都不是对客户的发货动作）',
@@ -258,9 +284,9 @@ export class FinishedStockService {
          FROM t_finished_item i
          LEFT JOIN t_order_product p ON p.id = i.order_product_id
          LEFT JOIN t_order o ON o.id = p.order_id
-        WHERE i.doc_id = ?
+        WHERE i.doc_id = ?${owner === null ? '' : ` AND ${this.ownedDocSql('i.doc_id')}`}
         ORDER BY i.sort ASC, i.id ASC`,
-      [id],
+      owner === null ? [id] : [id, owner],
     );
     if (!raw.length) throw new BadRequestException('该单据没有明细，无法打印送货单');
 
@@ -292,9 +318,7 @@ export class FinishedStockService {
     // 字典在服务端转中文并拼成「表面处理/颜色」，页面与 PDF 同值
     const surfaceLabeler = dictLabeler(await loadDictLabels(this.dataSource, ['surface_type']));
     // 「料厚」列（2026-09-26）：与入库单同一取法（各部件组料厚按组序去重「/」并列）
-    const thickness = await this.loadThicknessByProduct([
-      ...new Set(raw.map((r) => Number(r.order_product_id)).filter((id) => id > 0)),
-    ]);
+    const thickness = await this.loadThicknessByProduct(raw.map((r) => Number(r.order_product_id)));
     const rows = buildDeliveryRows(
       raw,
       (v) => surfaceLabeler('surface_type', v),
@@ -353,9 +377,9 @@ export class FinishedStockService {
    * 出库明细缺的三个字段（订单单位、规格原值与单位）不在快照里，这里 JOIN 订单侧实时取：
    * 入库单是只读展示，不落库，不构成新的快照口径。
    */
-  async buildInboundNote(id: number) {
-    const doc = await this.docRepo.findOne({ where: { id } });
-    if (!doc) throw new NotFoundException('单据不存在');
+  async buildInboundNote(id: number, user: CurrentUserPayload) {
+    const owner = orderOwnerId(user);
+    const doc = await this.mustGet(id, owner);
     if (doc.bizType !== FINISHED_BIZ_TYPE.INBOUND) {
       throw new BadRequestException(
         '只有「生产入库」单可以打印入库单（期初 / 销售出库 / 红字冲销单都不是车间的入库动作）',
@@ -375,9 +399,9 @@ export class FinishedStockService {
                 WHERE g.order_product_id = p.id) AS group_types
          FROM t_finished_item i
          LEFT JOIN t_order_product p ON p.id = i.order_product_id
-        WHERE i.doc_id = ?
+        WHERE i.doc_id = ?${owner === null ? '' : ` AND ${this.ownedDocSql('i.doc_id')}`}
         ORDER BY i.sort ASC, i.id ASC`,
-      [id],
+      owner === null ? [id] : [id, owner],
     );
     if (!raw.length) throw new BadRequestException('该单据没有明细，无法打印入库单');
 
@@ -439,19 +463,20 @@ export class FinishedStockService {
   }
 
   /**
-   * 入库单「料厚」栏：各订单产品行下部件组的料厚，**按组序（sort, id）去重后用「/」并列**。
+   * 单据展开明细及打印共用：订单产品各部件组料厚按组序（sort, id）去重后用「/」并列。
    * 外/中/内轨料厚常不同，只取一个会漏；与台账 joinGroupField 同一写法（按组序、去重、「/」）。
    * 在 JS 里去重而不是 GROUP_CONCAT(DISTINCT … ORDER BY sort)：后者无法按非去重列排序。
    */
   private async loadThicknessByProduct(productIds: number[]): Promise<Map<number, string>> {
     const map = new Map<number, string>();
-    if (!productIds.length) return map;
+    const ids = [...new Set(productIds.filter((id) => Number.isInteger(id) && id > 0))];
+    if (!ids.length) return map;
     const rows: Array<{ pid: number; t: string | null }> = await this.dataSource.query(
       `SELECT order_product_id AS pid, TRIM(material_thickness) AS t
          FROM t_order_part_group
-        WHERE order_product_id IN (${productIds.map(() => '?').join(',')})
+        WHERE order_product_id IN (${ids.map(() => '?').join(',')})
         ORDER BY order_product_id, sort, id`,
-      productIds,
+      ids,
     );
     const seen = new Map<number, string[]>();
     for (const r of rows) {
@@ -466,11 +491,16 @@ export class FinishedStockService {
   }
 
   /** 成品库存（只读结存查询）：余额行 + 订单侧展示信息 */
-  async findBalance(query: QueryBalanceDto) {
+  async findBalance(query: QueryBalanceDto, user: CurrentUserPayload) {
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? 20;
     const where: string[] = ['1 = 1'];
     const params: Array<string | number> = [];
+    const owner = orderOwnerId(user);
+    if (owner !== null) {
+      where.push('o.creator_id = ?');
+      params.push(owner);
+    }
 
     // 默认只看有结存；零结存行是历史痕迹，日常不看
     if (query.onlyInStock !== false) where.push('b.quantity <> 0');
@@ -555,14 +585,14 @@ export class FinishedStockService {
    * - 入库（inbound）附「可入库量」= Σ已完成装配 − Σ已入库（§4.4 闸门口径）；
    * - 出库（sale_outbound）附当前结存，供选行时看清能发多少。
    */
-  async findGroupOptions(query: QueryStockGroupOptionDto) {
+  async findGroupOptions(query: QueryStockGroupOptionDto, user: CurrentUserPayload) {
     // 选择器没有分页：未显式传 limit 时必须返回完整结果。此前默认截断 200、页面再显式
     // 传 500，会因卡口产品展开左右两行而出现“筛选后 532 行、清空后反而 527 行”的假象。
     // limit 仅保留给批量导入等明确需要保护上限的内部调用。
     const limit = query.limit == null
       ? undefined
       : Math.min(Math.max(query.limit, 1), 500);
-    const rows = await this.loadGroupOptionCandidates(query, limit);
+    const rows = await this.loadGroupOptionCandidates(query, orderOwnerId(user), limit);
     if (!rows.length) return [];
 
     const productIds = rows.map((r) => Number(r.productId));
@@ -656,7 +686,9 @@ export class FinishedStockService {
    */
   async findGroupFilterOptions(
     query: QueryStockGroupOptionDto,
+    user: CurrentUserPayload,
   ): Promise<StockGroupFilterOptions> {
+    const owner = orderOwnerId(user);
     const dropdownQuery = {
       onlyOpening: query.onlyOpening,
       deliveryFrom: query.deliveryFrom,
@@ -675,20 +707,20 @@ export class FinishedStockService {
         onlyOpening: dropdownQuery.onlyOpening,
         deliveryFrom: dropdownQuery.deliveryFrom,
         deliveryTo: dropdownQuery.deliveryTo,
-      }),
+      }, owner),
       this.loadGroupOptionCandidates({
         onlyOpening: dropdownQuery.onlyOpening,
         deliveryFrom: dropdownQuery.deliveryFrom,
         deliveryTo: dropdownQuery.deliveryTo,
         customerName: dropdownQuery.customerName,
-      }),
+      }, owner),
       this.loadGroupOptionCandidates({
         onlyOpening: dropdownQuery.onlyOpening,
         deliveryFrom: dropdownQuery.deliveryFrom,
         deliveryTo: dropdownQuery.deliveryTo,
         customerName: dropdownQuery.customerName,
         productModel: dropdownQuery.productModel,
-      }),
+      }, owner),
       this.loadGroupOptionCandidates({
         onlyOpening: dropdownQuery.onlyOpening,
         deliveryFrom: dropdownQuery.deliveryFrom,
@@ -696,7 +728,7 @@ export class FinishedStockService {
         customerName: dropdownQuery.customerName,
         productModel: dropdownQuery.productModel,
         productType: dropdownQuery.productType,
-      }),
+      }, owner),
       this.loadGroupOptionCandidates({
         onlyOpening: dropdownQuery.onlyOpening,
         deliveryFrom: dropdownQuery.deliveryFrom,
@@ -705,7 +737,7 @@ export class FinishedStockService {
         productModel: dropdownQuery.productModel,
         productType: dropdownQuery.productType,
         surfaceType: dropdownQuery.surfaceType,
-      }),
+      }, owner),
     ]);
     const distinct = (values: Array<unknown>) =>
       [...new Set(values.map((value) => String(value ?? '').trim()).filter(Boolean))]
@@ -727,10 +759,12 @@ export class FinishedStockService {
    */
   private async loadGroupOptionCandidates(
     query: QueryStockGroupOptionDto,
+    ownerId: number | null,
     limit?: number,
   ): Promise<any[]> {
-    const params: Array<string | number> = [ORDER_STATUS.CANCELLED];
-    let where = ' WHERE o.status <> ?';
+    const owner = orderOwnerFilter(ownerId);
+    const params: Array<string | number> = [ORDER_STATUS.CANCELLED, ...owner.params];
+    let where = ` WHERE o.status <> ?${owner.sql}`;
     // 期初录入页传 onlyOpening=true：期初只能挂「期初补录」订单，
     // 挂正常订单等于绕过装配闸门凭空加库存（服务端另有硬校验，见 buildOpeningItems）
     if (query.onlyOpening) where += ' AND o.is_opening = 1';
@@ -883,8 +917,8 @@ export class FinishedStockService {
    * 口径**直接复用 findList**，不为导出另写一套查询——两份 SQL 迟早分叉，届时
    * 「页面 100、导出 98」最难查（同台账导出的约定）。
    */
-  async exportExcel(query: QueryFinishedDocDto): Promise<Buffer> {
-    const all = await this.findList({ ...query, page: 1, pageSize: EXPORT_ROW_LIMIT + 1 });
+  async exportExcel(query: QueryFinishedDocDto, user: CurrentUserPayload): Promise<Buffer> {
+    const all = await this.findList({ ...query, page: 1, pageSize: EXPORT_ROW_LIMIT + 1 }, user);
     // 摊平成明细行；上限按**明细行数**算（单据数没超但明细上万行同样撑不住）
     const rows = all.list.flatMap((doc) => (doc.items ?? []).map((item) => ({ doc, item })));
     // 空结果一律拒绝，不给一张只有表头的空表——拿去对账最危险（§4.3）
@@ -982,8 +1016,8 @@ export class FinishedStockService {
     return Buffer.from(buf);
   }
 
-  async exportBalance(query: QueryBalanceDto): Promise<Buffer> {
-    const all = await this.findBalance({ ...query, page: 1, pageSize: EXPORT_ROW_LIMIT + 1 });
+  async exportBalance(query: QueryBalanceDto, user: CurrentUserPayload): Promise<Buffer> {
+    const all = await this.findBalance({ ...query, page: 1, pageSize: EXPORT_ROW_LIMIT + 1 }, user);
     // 空结果一律拒绝，不给一张只有表头的空表——拿去对账最危险（§4.3）
     if (!all.list.length) {
       throw new BadRequestException('当前筛选条件下没有库存数据可导出，请调整筛选条件后重试');
@@ -1049,9 +1083,9 @@ export class FinishedStockService {
    * 服务端反查，同订单同货号多行时根本分不清是哪一行；预填的「产品行ID」是唯一可靠的
    * 定位键。上线搬账时对着手工账逐行填数量即可，也不必再回系统查订单号。
    */
-  async buildBalanceImportTemplate(): Promise<Buffer> {
+  async buildBalanceImportTemplate(user: CurrentUserPayload): Promise<Buffer> {
     // 与期初录入页的「添加产品」选择器同源：期初只能挂「期初补录」订单
-    const options = await this.findGroupOptions({ onlyOpening: true, limit: 500 });
+    const options = await this.findGroupOptions({ onlyOpening: true, limit: 500 }, user);
     const customer = await this.customerDisplay.formatter(options);
 
     const wb = createWorkbook();
@@ -1179,7 +1213,7 @@ export class FinishedStockService {
     const snapshots = await this.productSnapshot.load(
       null,
       raw.map((r) => r.productId),
-      { includeCancelledOrder: false },
+      { orderOwnerId: orderOwnerId(user) },
     );
 
     const seen = new Map<string, number>();
@@ -1291,6 +1325,7 @@ export class FinishedStockService {
       assertBusinessDateNotFuture(dto.docDate, '单据日期');
     }
     const { createRequestId, ...payload } = dto;
+    const owner = orderOwnerId(user);
     return this.idempotency.execute({
       scope: 'finished-stock:create',
       requestId: createRequestId,
@@ -1318,9 +1353,10 @@ export class FinishedStockService {
           ...auditOnCreate(user),
         }),
       );
-      await this.writeItems(mgr, doc.id, dto.items, dto.bizType);
+      await this.writeItems(mgr, doc.id, dto.items, dto.bizType, owner);
       return { id: doc.id, docNo };
       },
+      authorizeReplay: (mgr, result) => this.assertDocScope(mgr, result.id, owner),
     });
   }
 
@@ -1341,6 +1377,7 @@ export class FinishedStockService {
     if (!dto.items?.length) throw new BadRequestException('至少需要一条期初明细');
     assertBusinessDateNotFuture(dto.docDate, '期初日期');
     const { createRequestId, ...payload } = dto;
+    const owner = orderOwnerId(user);
     return this.idempotency.execute({
       scope: 'opening:finished',
       requestId: createRequestId,
@@ -1372,7 +1409,7 @@ export class FinishedStockService {
         }),
       );
 
-      const rows = await this.buildOpeningItems(mgr, doc.id, dto.items);
+      const rows = await this.buildOpeningItems(mgr, doc.id, dto.items, owner);
       const saved = await mgr.getRepository(FinishedItem).save(rows);
       await this.applyItemsToBalance(mgr, doc, saved, user);
 
@@ -1380,6 +1417,7 @@ export class FinishedStockService {
       const sync = await syncOrderFinishState(mgr, this.orderIdsOf(saved), user);
       return { id: doc.id, docNo, itemCount: saved.length, ...sync };
       },
+      authorizeReplay: (mgr, result) => this.assertDocScope(mgr, result.id, owner),
     });
   }
 
@@ -1388,11 +1426,12 @@ export class FinishedStockService {
     mgr: EntityManager,
     docId: number,
     items: OpeningFinishedDto['items'],
+    owner: number | null,
   ): Promise<FinishedItem[]> {
     const productIds = items.map((it) => Number(it.orderProductId) || 0);
     const snapshots = await this.productSnapshot.load(mgr, productIds, {
       // 期初补录的历史订单可能已完结，但不会是作废；作废订单仍不允许挂
-      includeCancelledOrder: false,
+      orderOwnerId: owner,
     });
 
     const seen = new Set<string>();
@@ -1462,7 +1501,7 @@ export class FinishedStockService {
   /** 编辑：仅草稿可改（已确认单禁改禁删，只能红字冲销，§7.1）；明细整体重建 */
   async update(id: number, dto: UpdateFinishedDocDto, user: CurrentUserPayload) {
     return this.dataSource.transaction('READ COMMITTED', async (mgr) => {
-      const doc = await this.lockDoc(mgr, id);
+      const doc = await this.lockDoc(mgr, id, orderOwnerId(user));
       this.assertDraft(doc, '编辑');
       await this.ownership.assertCanModify('finished', doc, user, '编辑');
       if (doc.bizType !== dto.bizType) {
@@ -1481,7 +1520,7 @@ export class FinishedStockService {
         ...auditOnUpdate(user),
       });
       await mgr.getRepository(FinishedItem).delete({ docId: id });
-      await this.writeItems(mgr, id, dto.items, dto.bizType);
+      await this.writeItems(mgr, id, dto.items, dto.bizType, orderOwnerId(user));
       return { id };
     });
   }
@@ -1489,7 +1528,7 @@ export class FinishedStockService {
   /** 作废：仅草稿（已确认单只能红字冲销，§3.3） */
   async cancel(id: number, user: CurrentUserPayload) {
     return this.dataSource.transaction(async (mgr) => {
-      const doc = await this.lockDoc(mgr, id);
+      const doc = await this.lockDoc(mgr, id, orderOwnerId(user));
       if (doc.status === FINISHED_DOC_STATUS.CANCELLED) {
         throw new BadRequestException('单据已作废');
       }
@@ -1517,19 +1556,21 @@ export class FinishedStockService {
    */
   async confirmPreview(id: number, user: CurrentUserPayload, dto: ConfirmFinishedDocDto) {
     const actual = dto.occurredAt ? inventorySecond(dto.occurredAt) : undefined;
-    const doc = await this.docRepo.findOneBy({ id });
-    if (!doc) throw new NotFoundException('成品单据不存在');
+    const owner = orderOwnerId(user);
+    const doc = await this.mustGet(id, owner);
     this.assertDraft(doc, '预览');
     await this.ownership.assertCanModify('finished', doc, user, '确认');
-    const items = await this.itemRepo.find({ where: { docId: id }, order: { id: 'ASC' } });
+    const items = await this.loadVisibleItems([id], owner, false);
+    if (owner !== null && !items.length) throw new NotFoundException('单据不存在');
     return this.late.preview(this.dataSource.manager, 'finished', this.movements(doc, items, actual));
   }
 
   async confirm(id: number, user: CurrentUserPayload, dto: ConfirmFinishedDocDto = {}) {
     const actual = dto.occurredAt ? inventorySecond(dto.occurredAt) : undefined;
+    const owner = orderOwnerId(user);
     const work = async (mgr: EntityManager) => {
       await this.inventory.lock(mgr, ['finished'], Boolean(actual));
-      const doc = await this.lockDoc(mgr, id);
+      const doc = await this.lockDoc(mgr, id, owner);
       this.assertDraft(doc, '确认');
       if (!actual && doc.bizType !== FINISHED_BIZ_TYPE.OPENING_BALANCE) {
         throw new BadRequestException('请填写成品实际收发时间');
@@ -1565,7 +1606,8 @@ export class FinishedStockService {
     };
     return dto.requestId
       ? this.idempotency.execute({ scope: 'finished-stock:confirm', requestId: dto.requestId, user,
-        payload: { id, actual, version: dto.lateVersion }, isolation: 'READ COMMITTED', work })
+        payload: { id, actual, version: dto.lateVersion }, isolation: 'READ COMMITTED',
+        authorizeReplay: (mgr) => this.assertDocScope(mgr, id, owner), work })
       : this.dataSource.transaction('READ COMMITTED', work);
   }
 
@@ -1589,11 +1631,13 @@ export class FinishedStockService {
     }
   }
 
-  async previewReverse(id: number, dto: ReverseFinishedDocDto) {
+  async previewReverse(id: number, dto: ReverseFinishedDocDto, user: CurrentUserPayload) {
     const mgr = this.dataSource.manager;
-    const origin = await this.docRepo.findOneBy({ id });
+    const owner = orderOwnerId(user);
+    const origin = owner === null ? await this.docRepo.findOneBy({ id }) : await this.mustGet(id, owner);
     if (!origin || origin.status !== FINISHED_DOC_STATUS.CONFIRMED) throw new BadRequestException('请选择已确认单据');
-    const items = await this.itemRepo.find({ where: { docId: id }, order: { id: 'ASC' } });
+    const items = await this.loadVisibleItems([id], owner, false);
+    if (owner !== null && !items.length) throw new NotFoundException('单据不存在');
     const plan = await this.reversalItems(mgr, items, dto);
     const events = await this.reversalEvents(mgr, items, plan, -origin.direction);
     return this.late.preview(mgr, 'finished', events.movements);
@@ -1641,15 +1685,17 @@ export class FinishedStockService {
   async reverse(id: number, dto: ReverseFinishedDocDto, user: CurrentUserPayload) {
     assertBusinessToday(dto.docDate, '冲销单日期');
     const { createRequestId, ...reversePayload } = dto;
+    const owner = orderOwnerId(user);
     return this.idempotency.execute({
       scope: 'finished-stock:reverse',
       requestId: createRequestId,
       user,
       payload: { originDocId: id, ...reversePayload },
       isolation: 'READ COMMITTED',
+      authorizeReplay: (mgr) => this.assertDocScope(mgr, id, owner),
       work: async (mgr) => {
       await this.inventory.lock(mgr, ['finished'], true);
-      const origin = await this.lockDoc(mgr, id);
+      const origin = await this.lockDoc(mgr, id, owner);
       if ([FINISHED_BIZ_TYPE.STOCKTAKE_GAIN, FINISHED_BIZ_TYPE.STOCKTAKE_LOSS].some((type) => type === origin.bizType)) {
         throw new BadRequestException('盘点调整单请在库存盘点中按原行冲销');
       }
@@ -2029,9 +2075,10 @@ export class FinishedStockService {
     docId: number,
     items: CreateFinishedDocDto['items'],
     bizType: string,
+    owner: number | null = null,
   ) {
     const productIds = items.map((it) => it.orderProductId);
-    const snapshots = await this.productSnapshot.load(mgr, productIds);
+    const snapshots = await this.productSnapshot.load(mgr, productIds, { orderOwnerId: owner });
 
     // 一张销售出库单就是一次实际送货、对应一张客户送货单；客户抬头、地址和
     // 纸型都只能有一个。由服务端解析订单关联的收货方。
@@ -2133,13 +2180,30 @@ export class FinishedStockService {
     }
   }
 
-  private async mustGet(id: number): Promise<FinishedDoc> {
-    const doc = await this.docRepo.findOne({ where: { id } });
+  private async mustGet(id: number, owner: number | null): Promise<FinishedDoc> {
+    const query = this.docRepo.createQueryBuilder('d').where('d.id = :id', { id });
+    if (owner !== null) query.andWhere(this.ownedDocSql('d.id', ':owner'), { owner });
+    const doc = await query.getOne();
     if (!doc) throw new NotFoundException('单据不存在');
     return doc;
   }
 
-  private async lockDoc(mgr: EntityManager, id: number): Promise<FinishedDoc> {
+  /** 混合订单单据不能按行裁剪，以免把不完整的凭证当成整单。 */
+  private ownedDocSql(docIdSql: string, parameter = '?') {
+    return `EXISTS (SELECT 1 FROM t_finished_item scope_item WHERE scope_item.doc_id = ${docIdSql})
+      AND NOT EXISTS (SELECT 1 FROM t_finished_item scope_item
+                       WHERE scope_item.doc_id = ${docIdSql}
+                         AND NOT ${ownedOrderSql('scope_item.order_id', parameter)})`;
+  }
+
+  private async loadVisibleItems(docIds: number[], owner: number | null, bySort = true) {
+    const query = this.itemRepo.createQueryBuilder('i').where('i.docId IN (:...docIds)', { docIds });
+    if (owner !== null) query.andWhere(this.ownedDocSql('i.doc_id', ':owner'), { owner });
+    if (bySort) query.orderBy('i.sort', 'ASC');
+    return query.addOrderBy('i.id', 'ASC').getMany();
+  }
+
+  private async lockDoc(mgr: EntityManager, id: number, owner: number | null): Promise<FinishedDoc> {
     const doc = await mgr
       .getRepository(FinishedDoc)
       .createQueryBuilder('doc')
@@ -2147,6 +2211,13 @@ export class FinishedStockService {
       .where('doc.id = :id', { id })
       .getOne();
     if (!doc) throw new NotFoundException('单据不存在');
+    await this.assertDocScope(mgr, id, owner);
     return doc;
+  }
+
+  private async assertDocScope(mgr: EntityManager, id: number, owner: number | null) {
+    if (owner === null) return;
+    const visible = await mgr.query(`SELECT 1 WHERE ${this.ownedDocSql('?')}`, [id, id, owner]);
+    if (!visible.length) throw new NotFoundException('单据不存在');
   }
 }

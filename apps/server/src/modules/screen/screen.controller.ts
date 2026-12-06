@@ -1,3 +1,5 @@
+import { CurrentUser, CurrentUserPayload } from '../../common/decorators/current-user.decorator';
+import { orderOwnerId } from '../../common/utils/order-read-scope.util';
 import { Controller, Get, Headers, Query, UnauthorizedException } from '@nestjs/common';
 import { ScreenService } from './screen.service';
 import { QueryScreenDto } from './dto/query-screen.dto';
@@ -6,7 +8,7 @@ import { Public } from '../../common/decorators/public.decorator';
 import { SystemConfigService } from '../system-config/system-config.service';
 
 /**
- * 数据可视化大屏（只读，两个入口返回完全相同的数据）
+ * 数据可视化大屏（只读，后台入口按账号显示订单，电视入口按访问码显示全厂）
  *   GET /api/screen/data         后台入口：登录 + `stat:screen`
  *   GET /api/screen/public-data  车间电视免登录：请求头 `X-Screen-Key` 携带访问码
  *
@@ -21,9 +23,9 @@ export class ScreenController {
 
   @Get('data')
   @RequirePermissions('stat:screen')
-  async data(@Query() q: QueryScreenDto) {
+  async data(@Query() q: QueryScreenDto, @CurrentUser() user: CurrentUserPayload) {
     const [data, scrollSpeeds] = await Promise.all([
-      this.service.load(q.from, q.to),
+      this.service.load(q.from, q.to, orderOwnerId(user)),
       this.config.getScreenScrollSpeeds(),
     ]);
     return { ...data, scrollSpeeds };

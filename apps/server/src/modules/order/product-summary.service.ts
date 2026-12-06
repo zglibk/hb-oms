@@ -1,3 +1,5 @@
+import { CurrentUserPayload } from '../../common/decorators/current-user.decorator';
+import { orderOwnerId } from '../../common/utils/order-read-scope.util';
 import { CustomerDisplayService, orderCustomerCodeSql } from '../../common/services/customer-display.service';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
@@ -157,7 +159,7 @@ export class ProductSummaryService {
 
   /* ==================== Tab1 产品汇总（累计口径） ==================== */
 
-  async findSummary(query: QueryProductSummaryDto) {
+  async findSummary(query: QueryProductSummaryDto, user: CurrentUserPayload) {
     // ⚠️ onlyOwed/onlyOverdue 绝不透传：findLedger 的 onlyOwed 是**订单行级**过滤，
     // 会把同产品下已交清的订单行剔掉，聚合出来的累计数直接失真（E2E 有回归用例）。
     // 本页的 onlyOwed 语义是「聚合行仍有欠数」，在聚合完成后过滤。
@@ -172,7 +174,7 @@ export class ProductSummaryService {
       orderStatus: query.orderStatus,
       page: 1,
       pageSize: EXPORT_ROW_LIMIT,
-    });
+    }, user);
     if (total > EXPORT_ROW_LIMIT) {
       throw new BadRequestException(
         `当前筛选命中 ${total} 个订单产品行，超过单次汇总上限 ${EXPORT_ROW_LIMIT}；` +
@@ -305,7 +307,7 @@ export class ProductSummaryService {
 
   /* ==================== Tab2 出入库汇总（期间进销存） ==================== */
 
-  async findPeriod(query: QueryPeriodSummaryDto) {
+  async findPeriod(query: QueryPeriodSummaryDto, user: CurrentUserPayload) {
     const { from, to } = query;
     if (from > to) {
       throw new BadRequestException('开始日期不能晚于结束日期');
@@ -377,6 +379,11 @@ export class ProductSummaryService {
       'o.status <> ?',
     ];
     const prodParams: Array<string | number> = [...pids, ORDER_STATUS.CANCELLED];
+    const owner = orderOwnerId(user);
+    if (owner !== null) {
+      prodWhere.push('o.creator_id = ?');
+      prodParams.push(owner);
+    }
     if (query.customerCode) {
       prodWhere.push(`BINARY ${orderCustomerCodeSql()} = BINARY ?`);
       prodParams.push(query.customerCode);
@@ -588,13 +595,13 @@ export class ProductSummaryService {
   /* ==================== 导出（装配记录导出的双 Sheet 模式） ==================== */
 
   /** Tab1 导出：Sheet1 产品汇总 + Sheet2 订单明细 */
-  async exportSummary(query: QueryProductSummaryDto): Promise<Buffer> {
+  async exportSummary(query: QueryProductSummaryDto, user: CurrentUserPayload): Promise<Buffer> {
     // 台账行上限 5000 已在 findSummary 内拦截，聚合行数 ≤ 台账行数，无需再限
     const { list, summary } = await this.findSummary({
       ...query,
       page: 1,
       pageSize: EXPORT_ROW_LIMIT,
-    });
+    }, user);
     if (!list.length) {
       throw new BadRequestException('当前筛选条件下没有汇总数据，未生成导出文件');
     }
@@ -730,12 +737,12 @@ export class ProductSummaryService {
   }
 
   /** Tab2 导出：Sheet1 出入库汇总 + Sheet2 出入库明细 */
-  async exportPeriod(query: QueryPeriodSummaryDto): Promise<Buffer> {
+  async exportPeriod(query: QueryPeriodSummaryDto, user: CurrentUserPayload): Promise<Buffer> {
     const { list, total, summary } = await this.findPeriod({
       ...query,
       page: 1,
       pageSize: EXPORT_ROW_LIMIT,
-    });
+    }, user);
     if (!list.length) {
       throw new BadRequestException('所选期间内没有出入库数据，未生成导出文件');
     }

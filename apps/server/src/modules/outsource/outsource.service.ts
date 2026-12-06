@@ -1,3 +1,4 @@
+import { orderOwnerFilter, orderOwnerId, ownedOrderSql } from '../../common/utils/order-read-scope.util';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, Repository } from 'typeorm';
@@ -162,10 +163,12 @@ export class OutsourceService {
 
   /* ==================== 查询 ==================== */
 
-  async findList(query: QueryOutsourcePartDto, user?: CurrentUserPayload) {
+  async findList(query: QueryOutsourcePartDto, user: CurrentUserPayload) {
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? 20;
     const qb = this.partRepo.createQueryBuilder('r');
+    const owner = orderOwnerId(user);
+    if (owner !== null) qb.andWhere(ownedOrderSql('r.order_id', ':owner'), { owner });
     if (query.processorName) {
       qb.andWhere('r.processorName = :pn', { pn: query.processorName });
     }
@@ -205,7 +208,7 @@ export class OutsourceService {
       .take(pageSize);
     const [rows, total] = await qb.getManyAndCount();
     // 每行带 canModify：前端据此禁用编辑 / 删除（服务端 update / remove 另有硬校验）
-    const modifiable = user ? await this.ownership.canModifyMany('outsource', rows, user) : rows.map(() => false);
+    const modifiable = await this.ownership.canModifyMany('outsource', rows, user);
     const groupMeta = await this.loadGroupMeta(rows.map((row) => row.orderPartGroupId));
     const list = rows.map((r, i) => {
       const meta = groupMeta.get(r.orderPartGroupId);
@@ -219,8 +222,11 @@ export class OutsourceService {
     return { list, total, page, pageSize };
   }
 
-  async findOne(id: number) {
-    const row = await this.partRepo.findOne({ where: { id } });
+  async findOne(id: number, user: CurrentUserPayload) {
+    const query = this.partRepo.createQueryBuilder('r').where('r.id = :id', { id });
+    const owner = orderOwnerId(user);
+    if (owner !== null) query.andWhere(ownedOrderSql('r.order_id', ':owner'), { owner });
+    const row = await query.getOne();
     if (!row) throw new NotFoundException('外发回厂记录不存在');
     const groupMeta = await this.loadGroupMeta([row.orderPartGroupId]);
     return Object.assign(row, {
@@ -230,9 +236,10 @@ export class OutsourceService {
   }
 
   /** 列表与下拉选项共用的基础范围，避免切换「只看已回齐」后两边口径不一致。 */
-  private buildPartGroupVisibilityFilter(query: QueryPartGroupVisibilityDto) {
-    const params: any[] = [ORDER_STATUS.CANCELLED, SURFACE_NONE];
-    let where = ' WHERE o.status <> ? AND p.surface_type <> ?';
+  private buildPartGroupVisibilityFilter(query: QueryPartGroupVisibilityDto, ownerId: number | null) {
+    const owner = orderOwnerFilter(ownerId);
+    const params: any[] = [ORDER_STATUS.CANCELLED, SURFACE_NONE, ...owner.params];
+    let where = ` WHERE o.status <> ? AND p.surface_type <> ?${owner.sql}`;
     if (query.deliveryFrom) {
       where += ' AND p.delivery_date >= ?';
       params.push(query.deliveryFrom);
@@ -261,9 +268,10 @@ export class OutsourceService {
    */
   async findPartGroupFilterOptions(
     query: QueryPartGroupOptionDto,
+    user: CurrentUserPayload,
   ): Promise<PartGroupFilterOptions> {
     const buildRange = (level: 'customer' | 'productModel' | 'productType' | 'surfaceType') => {
-      const visibility = this.buildPartGroupVisibilityFilter(query);
+      const visibility = this.buildPartGroupVisibilityFilter(query, orderOwnerId(user));
       const params = visibility.params;
       let where = visibility.where;
       const addExact = (column: string, value?: string) => {
@@ -346,9 +354,9 @@ export class OutsourceService {
    * 这只是**录入引导**，不是闸门：返工、补货等合理超量仍可勾「只看已回齐」（`onlyReturned`）找回来，
    * 保存前的超量提醒见 findReturnProgress。
    */
-  async findPartGroupOptions(query: QueryPartGroupOptionDto): Promise<PartGroupOption[]> {
+  async findPartGroupOptions(query: QueryPartGroupOptionDto, user: CurrentUserPayload): Promise<PartGroupOption[]> {
     const limit = query.all ? undefined : Math.min(Math.max(query.limit ?? 200, 1), 500);
-    const visibility = this.buildPartGroupVisibilityFilter(query);
+    const visibility = this.buildPartGroupVisibilityFilter(query, orderOwnerId(user));
     const params = visibility.params;
     let where = visibility.where;
     const addLikeFilter = (column: string, value?: string) => {
@@ -612,7 +620,7 @@ export class OutsourceService {
    * 刻意不在 create/update 里硬拦：返工回厂、客户加量先做后补单都会合理地超出，
    * 硬拦会逼人先去改订单或者干脆不录；拦住「重复登记 / 多打一个 0」靠当场确认就够了。
    */
-  async findReturnProgress(query: QueryReturnProgressDto) {
+  async findReturnProgress(query: QueryReturnProgressDto, user: CurrentUserPayload) {
     const rawIds = String(query.groupIds ?? '').split(',');
     const rawSides = String(query.sides ?? '').split(',');
     const requested = rawIds
@@ -628,7 +636,7 @@ export class OutsourceService {
     const ids = [...new Set(requested.map((item) => item.orderPartGroupId))];
     if (!ids.length) return [];
     const [snapshots, returnedBySide] = await Promise.all([
-      this.partGroupSnapshot.load(null, ids),
+      this.partGroupSnapshot.load(null, ids, { orderOwnerId: orderOwnerId(user) }),
       this.loadReturnedBySide(ids, query.excludeId),
     ]);
     return requested.flatMap((item) => {
@@ -658,17 +666,26 @@ export class OutsourceService {
 
   async create(dto: CreateOutsourcePartDto, user: CurrentUserPayload) {
     const { createRequestId, ...payload } = dto;
+    const owner = orderOwnerId(user);
+    const groupIds = dto.items.map((it) => it.orderPartGroupId);
     return this.idempotency.execute({
       scope: 'outsource:create',
       requestId: createRequestId,
       user,
       payload,
       isolation: 'READ COMMITTED',
+      authorizeReplay: async (mgr) => {
+        if (owner === null) return;
+        const groups = await this.partGroupSnapshot.load(mgr, groupIds, {
+          includeCancelledOrder: true,
+          orderOwnerId: owner,
+        });
+        if (groupIds.some((id) => !groups.has(id))) throw new NotFoundException('订单部件组不存在');
+      },
       work: async (mgr) => {
     assertBusinessDateNotFuture(dto.backDate, '回厂日期');
-    const groupIds = dto.items.map((it) => it.orderPartGroupId);
     await this.orderReferenceLock.lockByPartGroupIds(mgr, groupIds);
-    const snapshots = await this.partGroupSnapshot.load(mgr, groupIds);
+    const snapshots = await this.partGroupSnapshot.load(mgr, groupIds, { orderOwnerId: owner });
     const audit = auditOnCreate(user);
 
     const rows = dto.items.map((it, i) => {
@@ -736,7 +753,7 @@ export class OutsourceService {
    * 只许创建人与外发主管角色（受数据范围约束，管理员与超级管理员均不例外）——RecordOwnershipService。
    */
   async update(id: number, dto: UpdateOutsourcePartDto, user: CurrentUserPayload) {
-    const row = await this.findOne(id);
+    const row = await this.findOne(id, user);
     await this.ownership.assertCanModify('outsource', row, user, '修改');
     assertBusinessDateNotFuture(dto.backDate, '回厂日期');
     const surfaceType = dto.surfaceType || row.surfaceType;
@@ -763,7 +780,7 @@ export class OutsourceService {
    * 与修改同权：只许创建人与外发主管角色。
    */
   async remove(id: number, user: CurrentUserPayload) {
-    const row = await this.findOne(id);
+    const row = await this.findOne(id, user);
     await this.ownership.assertCanModify('outsource', row, user, '删除');
     await this.partRepo.delete(id);
     return { id };

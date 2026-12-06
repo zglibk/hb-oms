@@ -1,3 +1,4 @@
+import { orderOwnerFilter, orderRefFilter } from '../../common/utils/order-read-scope.util';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { FINISHED_DOC_STATUS, ORDER_STATUS, ORDER_STATUS_OPTIONS, toPieces } from '@hb-oms/shared';
@@ -42,7 +43,7 @@ export class ScreenService {
     private readonly customerDisplay: CustomerDisplayService,
   ) {}
 
-  async load(fromArg?: string, toArg?: string) {
+  async load(fromArg?: string, toArg?: string, ownerId: number | null = null) {
     const { from, to, days } = this.resolveRange(fromArg, toArg);
     const monthly = days > DAILY_BUCKET_MAX_DAYS;
     const fmt = monthly ? '%Y-%m' : '%Y-%m-%d';
@@ -51,15 +52,15 @@ export class ScreenService {
     const customerNameHidden = await this.customerDisplay.hidden();
     const [cards, customerTop, overdue, recentOutsource, stock, finished, orders, outsource, assembly, extra] =
       await Promise.all([
-        this.dashboard.loadCards(),
-        this.dashboard.loadCustomerOwedTop(CUSTOMER_TOP, customerNameHidden),
-        this.dashboard.loadOverdueOrders(),
-        this.dashboard.loadRecentOutsource(),
-        this.loadStockQty(),
-        this.loadFinishedTrend(from, to, fmt),
-        this.loadOrderStats(from, to),
-        this.loadOutsourceTrend(from, to, fmt),
-        this.loadAssemblyByWorkshop(from, to),
+        this.dashboard.loadCards(ownerId),
+        this.dashboard.loadCustomerOwedTop(CUSTOMER_TOP, customerNameHidden, ownerId),
+        this.dashboard.loadOverdueOrders(ownerId),
+        this.dashboard.loadRecentOutsource(ownerId),
+        this.loadStockQty(ownerId),
+        this.loadFinishedTrend(from, to, fmt, ownerId),
+        this.loadOrderStats(from, to, ownerId),
+        this.loadOutsourceTrend(from, to, fmt, ownerId),
+        this.loadAssemblyByWorkshop(from, to, ownerId),
         this.loadExtras(),
       ]);
 
@@ -148,13 +149,18 @@ export class ScreenService {
   }
 
   /** 实时成品库存（支）：余额表合计，与成品库存页同源 */
-  private async loadStockQty(): Promise<number> {
-    const rows: any[] = await this.dataSource.query('SELECT IFNULL(SUM(quantity), 0) AS qty FROM t_finished_balance');
+  private async loadStockQty(ownerId: number | null): Promise<number> {
+    const owner = orderRefFilter(ownerId, 'b.order_id');
+    const rows: any[] = await this.dataSource.query(
+      `SELECT IFNULL(SUM(quantity), 0) AS qty FROM t_finished_balance b WHERE 1 = 1${owner.sql}`,
+      owner.params,
+    );
     return Number(rows?.[0]?.qty) || 0;
   }
 
   /** 区间成品入库 / 出库，按单据日期分桶（入向含期初，口径同台账完成数） */
-  private async loadFinishedTrend(from: string, to: string, fmt: string) {
+  private async loadFinishedTrend(from: string, to: string, fmt: string, ownerId: number | null) {
+    const owner = orderRefFilter(ownerId, 'fi.order_id');
     const rows: any[] = await this.dataSource.query(
       `SELECT DATE_FORMAT(fd.doc_date, ?) AS k,
               SUM(CASE WHEN ${INBOUND_FAMILY_SQL}  THEN fd.direction * fi.quantity ELSE 0 END) AS inQty,
@@ -162,9 +168,9 @@ export class ScreenService {
          FROM t_finished_item fi
          JOIN t_finished_doc  fd ON fd.id = fi.doc_id
          LEFT JOIN t_finished_doc fo ON fo.id = fd.origin_doc_id
-        WHERE fd.status = ? AND fd.doc_date BETWEEN ? AND ?
+        WHERE fd.status = ? AND fd.doc_date BETWEEN ? AND ?${owner.sql}
         GROUP BY k`,
-      [fmt, ...INBOUND_FAMILY_PARAMS, ...OUTBOUND_FAMILY_PARAMS, FINISHED_DOC_STATUS.CONFIRMED, from, to],
+      [fmt, ...INBOUND_FAMILY_PARAMS, ...OUTBOUND_FAMILY_PARAMS, FINISHED_DOC_STATUS.CONFIRMED, from, to, ...owner.params],
     );
     const inMap = new Map<string, number>();
     const outMap = new Map<string, number>();
@@ -176,19 +182,20 @@ export class ScreenService {
   }
 
   /** 区间订单：按状态计数 + 产品总支数（下单日落在区间，不含已作废） */
-  private async loadOrderStats(from: string, to: string) {
+  private async loadOrderStats(from: string, to: string, ownerId: number | null) {
+    const owner = orderOwnerFilter(ownerId);
     const [statusRows, qtyRows]: any[][] = await Promise.all([
       this.dataSource.query(
-        `SELECT status, COUNT(*) AS cnt FROM t_order
-          WHERE order_date BETWEEN ? AND ? AND status <> ?
+        `SELECT status, COUNT(*) AS cnt FROM t_order o
+          WHERE o.order_date BETWEEN ? AND ? AND o.status <> ?${owner.sql}
           GROUP BY status`,
-        [from, to, ORDER_STATUS.CANCELLED],
+        [from, to, ORDER_STATUS.CANCELLED, ...owner.params],
       ),
       this.dataSource.query(
         `SELECT IFNULL(SUM(p.qty_pcs), 0) AS qty FROM t_order_product p
            JOIN t_order o ON o.id = p.order_id
-          WHERE o.order_date BETWEEN ? AND ? AND o.status <> ?`,
-        [from, to, ORDER_STATUS.CANCELLED],
+          WHERE o.order_date BETWEEN ? AND ? AND o.status <> ?${owner.sql}`,
+        [from, to, ORDER_STATUS.CANCELLED, ...owner.params],
       ),
     ]);
     const cntOf = new Map(statusRows.map((r) => [Number(r.status), Number(r.cnt) || 0]));
@@ -205,27 +212,29 @@ export class ScreenService {
   }
 
   /** 区间外发回厂（部件支数），按回厂日期分桶 */
-  private async loadOutsourceTrend(from: string, to: string, fmt: string) {
+  private async loadOutsourceTrend(from: string, to: string, fmt: string, ownerId: number | null) {
+    const owner = orderRefFilter(ownerId, 'op.order_id');
     const rows: any[] = await this.dataSource.query(
       `SELECT DATE_FORMAT(back_date, ?) AS k, SUM(return_qty) AS qty
-         FROM t_outsource_part
-        WHERE back_date BETWEEN ? AND ?
+         FROM t_outsource_part op
+        WHERE back_date BETWEEN ? AND ?${owner.sql}
         GROUP BY k`,
-      [fmt, from, to],
+      [fmt, from, to, ...owner.params],
     );
     return new Map<string, number>(rows.map((r) => [r.k, Number(r.qty) || 0]));
   }
 
   /** 区间装配车间产出：已完成批次（actual_date 非空即完成，不依赖 status 列，§5.6） */
-  private async loadAssemblyByWorkshop(from: string, to: string) {
+  private async loadAssemblyByWorkshop(from: string, to: string, ownerId: number | null) {
+    const owner = orderRefFilter(ownerId, 'b.order_id');
     const [rows, dict] = await Promise.all([
       this.dataSource.query(
         `SELECT IFNULL(workshop, '') AS workshop, SUM(qty) AS qty
-           FROM t_assembly_batch
-          WHERE actual_date IS NOT NULL AND actual_date BETWEEN ? AND ?
+           FROM t_assembly_batch b
+          WHERE actual_date IS NOT NULL AND actual_date BETWEEN ? AND ?${owner.sql}
           GROUP BY workshop
           ORDER BY qty DESC`,
-        [from, to],
+        [from, to, ...owner.params],
       ) as Promise<any[]>,
       loadDictLabels(this.dataSource, ['assembly_workshop']),
     ]);

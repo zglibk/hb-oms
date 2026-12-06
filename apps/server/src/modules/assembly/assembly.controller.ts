@@ -27,8 +27,8 @@ export class AssemblyController {
   /** 装配管理列表：按**订单产品行**一行，附装配进度聚合 */
   @Get()
   @RequirePermissions('assembly')
-  async list(@Query() query: QueryAssemblyDto) {
-    return this.service.findList(query);
+  async list(@Query() query: QueryAssemblyDto, @CurrentUser() user: CurrentUserPayload) {
+    return this.service.findList(query, user);
   }
 
   /**
@@ -39,8 +39,8 @@ export class AssemblyController {
   @SkipTransform()
   @RequirePermissions('assembly:export')
   @OperationLog('装配管理', '导出装配记录')
-  async exportExcel(@Query() query: QueryAssemblyDto, @Res() res: Response) {
-    const buffer = await this.service.exportExcel(query);
+  async exportExcel(@Query() query: QueryAssemblyDto, @Res() res: Response, @CurrentUser() user: CurrentUserPayload) {
+    const buffer = await this.service.exportExcel(query, user);
     sendXlsx(res, buffer, '装配记录.xlsx');
   }
 
@@ -58,8 +58,8 @@ export class AssemblyController {
    */
   @Get('inbound-quota')
   @RequireAnyPermissions('assembly', 'finished-stock')
-  async inboundQuota(@Query() query: QueryInboundQuotaDto) {
-    return this.service.findInboundQuota(query);
+  async inboundQuota(@Query() query: QueryInboundQuotaDto, @CurrentUser() user: CurrentUserPayload) {
+    return this.service.findInboundQuota(query, user);
   }
 
   @Post('batch')

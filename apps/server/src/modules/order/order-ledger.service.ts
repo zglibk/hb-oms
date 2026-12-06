@@ -1,3 +1,5 @@
+import { CurrentUserPayload } from '../../common/decorators/current-user.decorator';
+import { assertOrderProductVisible, orderOwnerId } from '../../common/utils/order-read-scope.util';
 import { CustomerDisplayService, orderCustomerCodeSql } from '../../common/services/customer-display.service';
 import { UNLINKED_CUSTOMER_CODE } from '@hb-oms/shared';
 import { BadRequestException, Injectable } from '@nestjs/common';
@@ -228,12 +230,17 @@ export class OrderLedgerService {
     private readonly systemConfig: SystemConfigService,
   ) {}
 
-  async findLedger(query: QueryLedgerDto) {
+  async findLedger(query: QueryLedgerDto, user: CurrentUserPayload) {
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? 20;
 
     const where: string[] = ['o.status <> ?'];
     const params: Array<string | number> = [ORDER_STATUS.CANCELLED];
+    const owner = orderOwnerId(user);
+    if (owner !== null) {
+      where.push('o.creator_id = ?');
+      params.push(owner);
+    }
 
     if (query.orderProductId) {
       where.push('p.id = ?');
@@ -659,7 +666,8 @@ export class OrderLedgerService {
    *   - 成品流水只取**已确认**单据（草稿/已作废不算数，与四数聚合同口径）；
    *   - 装配批次全取，用 actual_date 是否为空区分计划中/已完成。
    */
-  async findRowDetail(orderProductId: number) {
+  async findRowDetail(orderProductId: number, user: CurrentUserPayload) {
+    await assertOrderProductVisible(this.dataSource, orderProductId, orderOwnerId(user));
     const [finished, outsource, assembly] = await Promise.all([
       this.dataSource.query(
         `SELECT fd.doc_no AS docNo, fd.biz_type AS bizType, fd.direction AS direction,
@@ -759,12 +767,12 @@ export class OrderLedgerService {
    * 超上限**拒绝而不是静默截断**：截断出去的表用户不会知道少了行，拿去对账
    * 反而比不给更糟。
    */
-  async exportExcel(query: QueryLedgerDto): Promise<Buffer> {
+  async exportExcel(query: QueryLedgerDto, user: CurrentUserPayload): Promise<Buffer> {
     const { list, total, summary } = await this.findLedger({
       ...query,
       page: 1,
       pageSize: EXPORT_MAX_ROWS,
-    });
+    }, user);
     if (!total) {
       throw new BadRequestException('当前筛选条件下没有台账数据，未生成导出文件');
     }
@@ -954,7 +962,7 @@ export class OrderLedgerService {
    * 与台账页、订单自动完结共用同一份口径（§5.6）。一个产品跨多个部件组时，
    * 组级字段（生产图号/版本/料厚/组类型）去重后用「/」并列。
    */
-  async exportTotalPlan(query: QueryOrderDto): Promise<Buffer> {
+  async exportTotalPlan(query: QueryOrderDto, user: CurrentUserPayload): Promise<Buffer> {
     // 台账口径本就排除作废单；按作废筛选再导出只会得到空文件，不如直说
     if (query.status === ORDER_STATUS.CANCELLED) {
       throw new BadRequestException('已作废订单不纳入总计划，请改选其他状态后再导出');
@@ -978,7 +986,7 @@ export class OrderLedgerService {
       deliveryTo: query.deliveryTo,
       page: 1,
       pageSize: EXPORT_MAX_ROWS,
-    });
+    }, user);
     if (!total) {
       throw new BadRequestException('当前筛选条件下没有订单数据，未生成导出文件');
     }

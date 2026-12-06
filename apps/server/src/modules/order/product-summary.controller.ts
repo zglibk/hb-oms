@@ -1,3 +1,4 @@
+import { CurrentUser, CurrentUserPayload } from '../../common/decorators/current-user.decorator';
 import { CustomerDisplayInterceptor } from '../../common/interceptors/customer-display.interceptor';
 import { Controller, Get, Query, Res, UseInterceptors } from '@nestjs/common';
 import type { Response } from 'express';
@@ -20,32 +21,32 @@ export class ProductSummaryController {
   /** Tab1 产品汇总（累计口径） */
   @Get()
   @RequirePermissions('product-summary')
-  async summary(@Query() query: QueryProductSummaryDto) {
-    return this.service.findSummary(query);
+  async summary(@Query() query: QueryProductSummaryDto, @CurrentUser() user: CurrentUserPayload) {
+    return this.service.findSummary(query, user);
   }
 
   /** Tab1 导出（Sheet1 产品汇总 + Sheet2 订单明细） */
   @Get('export')
   @RequirePermissions('product-summary:export')
   @SkipTransform()
-  async exportSummary(@Query() query: QueryProductSummaryDto, @Res() res: Response) {
-    const buf = await this.service.exportSummary(query);
+  async exportSummary(@Query() query: QueryProductSummaryDto, @Res() res: Response, @CurrentUser() user: CurrentUserPayload) {
+    const buf = await this.service.exportSummary(query, user);
     sendXlsx(res, buf, '产品汇总.xlsx');
   }
 
   /** Tab2 出入库汇总（期间进销存） */
   @Get('period')
   @RequirePermissions('product-summary')
-  async period(@Query() query: QueryPeriodSummaryDto) {
-    return this.service.findPeriod(query);
+  async period(@Query() query: QueryPeriodSummaryDto, @CurrentUser() user: CurrentUserPayload) {
+    return this.service.findPeriod(query, user);
   }
 
   /** Tab2 导出（Sheet1 出入库汇总 + Sheet2 出入库明细） */
   @Get('period/export')
   @RequirePermissions('product-summary:export')
   @SkipTransform()
-  async exportPeriod(@Query() query: QueryPeriodSummaryDto, @Res() res: Response) {
-    const buf = await this.service.exportPeriod(query);
+  async exportPeriod(@Query() query: QueryPeriodSummaryDto, @Res() res: Response, @CurrentUser() user: CurrentUserPayload) {
+    const buf = await this.service.exportPeriod(query, user);
     sendXlsx(res, buf, `出入库汇总_${query.from}_${query.to}.xlsx`);
   }
 }

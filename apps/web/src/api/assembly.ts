@@ -48,6 +48,8 @@ export interface AssemblyGroupRow {
   productModel: string | null;
   /** 产品名称（同货号拆多行时的辅助区分） */
   productName: string | null;
+  groupTypeLabel: string;
+  surfaceType: string | null;
   productSide: string;
   productType: string | null;
   railSection: string | null;

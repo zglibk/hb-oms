@@ -46,15 +46,15 @@ export class OutsourceController {
   /** 可外发部件/边别选项（录入表单选择器）；注册在 :id 之前，避免被参数路由拦截 */
   @Get('part-group-options')
   @RequirePermissions('outsource')
-  async partGroupOptions(@Query() query: QueryPartGroupOptionDto) {
-    return this.service.findPartGroupOptions(query);
+  async partGroupOptions(@Query() query: QueryPartGroupOptionDto, @CurrentUser() user: CurrentUserPayload) {
+    return this.service.findPartGroupOptions(query, user);
   }
 
   /** 选择器级联条件：含组合产品类型拆分，按当前待回厂 / 已回齐口径从全量记录中去重 */
   @Get('part-group-filter-options')
   @RequirePermissions('outsource')
-  async partGroupFilterOptions(@Query() query: QueryPartGroupOptionDto) {
-    return this.service.findPartGroupFilterOptions(query);
+  async partGroupFilterOptions(@Query() query: QueryPartGroupOptionDto, @CurrentUser() user: CurrentUserPayload) {
+    return this.service.findPartGroupFilterOptions(query, user);
   }
 
   /**
@@ -63,14 +63,14 @@ export class OutsourceController {
    */
   @Get('return-progress')
   @RequirePermissions('outsource')
-  async returnProgress(@Query() query: QueryReturnProgressDto) {
-    return this.service.findReturnProgress(query);
+  async returnProgress(@Query() query: QueryReturnProgressDto, @CurrentUser() user: CurrentUserPayload) {
+    return this.service.findReturnProgress(query, user);
   }
 
   @Get(':id')
   @RequirePermissions('outsource')
-  async detail(@Param('id', ParseIntPipe) id: number) {
-    return this.service.findOne(id);
+  async detail(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: CurrentUserPayload) {
+    return this.service.findOne(id, user);
   }
 
   /** 登记回厂：一次可录多行（多个部件/边别共用加工商与回厂日期） */

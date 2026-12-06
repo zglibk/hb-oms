@@ -74,8 +74,8 @@ export class FinishedStockController {
   @SkipTransform()
   @RequirePermissions('finished-stock:export')
   @OperationLog('成品出入库', '导出出入库记录')
-  async exportList(@Query() query: QueryFinishedDocDto, @Res() res: Response) {
-    const buffer = await this.service.exportExcel(query);
+  async exportList(@Query() query: QueryFinishedDocDto, @Res() res: Response, @CurrentUser() user: CurrentUserPayload) {
+    const buffer = await this.service.exportExcel(query, user);
     sendXlsx(
       res,
       buffer,
@@ -86,8 +86,8 @@ export class FinishedStockController {
   /** 成品库存（结存查询）；注册在 :id 之前，避免被参数路由拦截 */
   @Get('balance')
   @RequirePermissions('stock-balance')
-  async balance(@Query() query: QueryBalanceDto) {
-    return this.service.findBalance(query);
+  async balance(@Query() query: QueryBalanceDto, @CurrentUser() user: CurrentUserPayload) {
+    return this.service.findBalance(query, user);
   }
 
   /**
@@ -98,8 +98,8 @@ export class FinishedStockController {
   @SkipTransform()
   @RequirePermissions('stock-balance:export')
   @OperationLog('成品库存', '导出成品库存')
-  async balanceExport(@Query() query: QueryBalanceDto, @Res() res: Response) {
-    const buffer = await this.service.exportBalance(query);
+  async balanceExport(@Query() query: QueryBalanceDto, @Res() res: Response, @CurrentUser() user: CurrentUserPayload) {
+    const buffer = await this.service.exportBalance(query, user);
     sendXlsx(res, buffer, '成品库存.xlsx');
   }
 
@@ -107,8 +107,8 @@ export class FinishedStockController {
   @Get('balance/import-template')
   @SkipTransform()
   @RequirePermissions('stock-balance:import')
-  async balanceImportTemplate(@Res() res: Response) {
-    const buffer = await this.service.buildBalanceImportTemplate();
+  async balanceImportTemplate(@Res() res: Response, @CurrentUser() user: CurrentUserPayload) {
+    const buffer = await this.service.buildBalanceImportTemplate(user);
     sendXlsx(res, buffer, '成品库存导入模板.xlsx');
   }
 
@@ -141,8 +141,8 @@ export class FinishedStockController {
    */
   @Get('group-options')
   @RequireAnyPermissions('finished-stock', 'opening')
-  async groupOptions(@Query() query: QueryStockGroupOptionDto) {
-    return this.service.findGroupOptions(query);
+  async groupOptions(@Query() query: QueryStockGroupOptionDto, @CurrentUser() user: CurrentUserPayload) {
+    return this.service.findGroupOptions(query, user);
   }
 
   /**
@@ -151,8 +151,8 @@ export class FinishedStockController {
    */
   @Get('group-filter-options')
   @RequireAnyPermissions('finished-stock', 'opening')
-  async groupFilterOptions(@Query() query: QueryStockGroupOptionDto) {
-    return this.service.findGroupFilterOptions(query);
+  async groupFilterOptions(@Query() query: QueryStockGroupOptionDto, @CurrentUser() user: CurrentUserPayload) {
+    return this.service.findGroupFilterOptions(query, user);
   }
 
   @Get(':id')
@@ -206,8 +206,8 @@ export class FinishedStockController {
    */
   @Get(':id/delivery-note')
   @RequirePermissions('finished-stock')
-  async deliveryNote(@Param('id', ParseIntPipe) id: number) {
-    return this.service.buildDeliveryNote(id);
+  async deliveryNote(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: CurrentUserPayload) {
+    return this.service.buildDeliveryNote(id, user);
   }
 
   /**
@@ -223,9 +223,10 @@ export class FinishedStockController {
     @Query() query: PrintDocumentQueryDto,
     @Req() req: Request,
     @Res() res: Response,
+    @CurrentUser() user: CurrentUserPayload,
   ) {
     // 先取一次数：单据不存在/不是销售出库/已作废时直接报错，省得白起浏览器
-    const note = await this.service.buildDeliveryNote(id);
+    const note = await this.service.buildDeliveryNote(id, user);
     // 纸型不存在、停用、未发布或版本不匹配时在启动浏览器前直接返回明确中文错误。
     await this.printConfigService.runtime({
       documentType: 'delivery_note',
@@ -253,8 +254,8 @@ export class FinishedStockController {
    */
   @Get(':id/inbound-note')
   @RequirePermissions('finished-stock')
-  async inboundNote(@Param('id', ParseIntPipe) id: number) {
-    return this.service.buildInboundNote(id);
+  async inboundNote(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: CurrentUserPayload) {
+    return this.service.buildInboundNote(id, user);
   }
 
   /**
@@ -271,9 +272,10 @@ export class FinishedStockController {
     @Query() query: PrintDocumentQueryDto,
     @Req() req: Request,
     @Res() res: Response,
+    @CurrentUser() user: CurrentUserPayload,
   ) {
     // 先取一次数：单据不存在/不是生产入库/已作废时直接报错，省得白起浏览器
-    const note = await this.service.buildInboundNote(id);
+    const note = await this.service.buildInboundNote(id, user);
     await this.printConfigService.runtime({
       documentType: 'inbound_note',
       profileId: query.profileId,
@@ -310,8 +312,8 @@ export class FinishedStockController {
   /** 红字冲销：生成方向相反的 FGR 单并自动确认，原单不变 */
   @Post(':id/reverse-preview')
   @RequirePermissions('finished-stock:reverse')
-  previewReverse(@Param('id', ParseIntPipe) id: number, @Body() dto: ReverseFinishedDocDto) {
-    return this.service.previewReverse(id, dto);
+  previewReverse(@Param('id', ParseIntPipe) id: number, @Body() dto: ReverseFinishedDocDto, @CurrentUser() user: CurrentUserPayload) {
+    return this.service.previewReverse(id, dto, user);
   }
 
   @Post(':id/reverse')

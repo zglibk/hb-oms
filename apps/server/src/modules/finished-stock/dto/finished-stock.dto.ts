@@ -6,9 +6,12 @@ import {
   IsDateString,
   IsIn,
   IsInt,
+  IsNumber,
   IsOptional,
+  IsPositive,
   IsString,
   IsUUID,
+  Max,
   MaxLength,
   Min,
   ValidateNested,
@@ -170,8 +173,14 @@ export class QueryFinishedDocDto {
 
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) pageSize?: number;
 
-  /** 关键字：单号/订单号/客户/生产单号/产品型号 模糊 */
-  @IsOptional() @IsString() keyword?: string;
+  /** 多个词可分别匹配单号、订单号、客户、生产单号或产品信息。 */
+  @IsOptional() @IsString() @MaxLength(255) keyword?: string;
+
+  /** 产品规格（毫米）：精确匹配单据任一明细的规格快照。 */
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(2147483647) dimensionMm?: number;
+
+  /** 产品规格（英寸）：按系统换算系数折为毫米，与 dimensionMm 互斥。 */
+  @IsOptional() @Type(() => Number) @IsNumber() @IsPositive() @Max(2147483647) dimensionInch?: number;
 
   @IsOptional() @IsString() @MaxLength(32) bizType?: string;
 

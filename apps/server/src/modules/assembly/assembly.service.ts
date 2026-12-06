@@ -1,3 +1,4 @@
+import { assertOrderProductVisible, orderOwnerId } from '../../common/utils/order-read-scope.util';
 import { CustomerDisplayService, orderCustomerCodeSql } from '../../common/services/customer-display.service';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
@@ -10,6 +11,7 @@ import {
   formatDimension,
   hasSocket,
   isValidSide,
+  productGroupTypeLabel,
   productLevelModel,
   sideLabel,
   sanitizeItemCode,
@@ -59,6 +61,8 @@ export interface AssemblyGroupRow {
   productModel: string | null;
   /** 产品名称（同货号拆多行时的辅助区分） */
   productName: string | null;
+  groupTypeLabel: string;
+  surfaceType: string | null;
   /** 产品自身边别：left/right 为单边 SKU，空串为左右成对。 */
   productSide: string;
   productType: string | null;
@@ -126,12 +130,17 @@ export class AssemblyService {
    * 排产是产品级活动——一条产线装的是整套滑轨，不会按外轨/中轨/内轨分别排，
    * 故不再按部件组铺行（2026-08-10 改）。
    */
-  async findList(query: QueryAssemblyDto) {
+  async findList(query: QueryAssemblyDto, user: CurrentUserPayload) {
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? 20;
 
     const where: string[] = ['o.status <> ?'];
     const params: Array<string | number> = [ORDER_STATUS.CANCELLED];
+    const owner = orderOwnerId(user);
+    if (owner !== null) {
+      where.push('o.creator_id = ?');
+      params.push(owner);
+    }
 
     if (query.keyword) {
       where.push(`(o.order_no LIKE ? OR o.customer_name LIKE ? OR o.production_no LIKE ?
@@ -197,6 +206,7 @@ export class AssemblyService {
               p.product_name      AS product_name,
               p.product_side      AS product_side,
               p.product_type      AS product_type,
+              p.surface_type      AS surface_type,
               p.rail_section      AS rail_section,
               p.is_split          AS is_split,
               (SELECT GROUP_CONCAT(g.group_type ORDER BY g.sort, g.id)
@@ -244,6 +254,8 @@ export class AssemblyService {
           r.rail_section ?? null,
         ),
         productName: r.product_name ?? null,
+        groupTypeLabel: productGroupTypeLabel(groupTypes, r.rail_section),
+        surfaceType: r.surface_type ?? null,
         productSide: r.product_side ?? '',
         productType: r.product_type ?? null,
         railSection: r.rail_section ?? null,
@@ -306,11 +318,12 @@ export class AssemblyService {
    * 某产品行的装配批次明细 + 分边别小计与可入库量。
    * 供装配管理页的批次弹窗与成品入库表单下钻使用。
    */
-  async findBatches(query: QueryAssemblyBatchDto, user?: CurrentUserPayload) {
+  async findBatches(query: QueryAssemblyBatchDto, user: CurrentUserPayload) {
     if (!query.orderProductId) {
       throw new BadRequestException('请指定订单产品');
     }
 
+    await assertOrderProductVisible(this.dataSource, query.orderProductId, orderOwnerId(user));
     const qb = this.batchRepo.createQueryBuilder('b');
     qb.andWhere('b.orderProductId = :pid', { pid: query.orderProductId });
     if (query.side != null) qb.andWhere('b.side = :side', { side: query.side });
@@ -318,7 +331,7 @@ export class AssemblyService {
     qb.orderBy('b.planStartDate', 'ASC').addOrderBy('b.planDate', 'ASC').addOrderBy('b.id', 'ASC');
     const rows = await qb.getMany();
     // 每行带 canModify：前端据此禁用编辑 / 删除（服务端 updateBatch / removeBatch 另有硬校验）
-    const modifiable = user ? await this.ownership.canModifyMany('assembly', rows, user) : rows.map(() => false);
+    const modifiable = await this.ownership.canModifyMany('assembly', rows, user);
     const list = rows.map((b, i) => Object.assign(b, { canModify: modifiable[i] }));
 
     // 分边别小计：含卡口按左右各算一份额度，非卡口只有空串一份
@@ -358,7 +371,8 @@ export class AssemblyService {
   }
 
   /** 可入库量查询（§4.4 闸门口径，入库表单前置展示；只读不加锁） */
-  async findInboundQuota(query: QueryInboundQuotaDto): Promise<InboundQuotaRow> {
+  async findInboundQuota(query: QueryInboundQuotaDto, user: CurrentUserPayload): Promise<InboundQuotaRow> {
+    await assertOrderProductVisible(this.dataSource, query.orderProductId, orderOwnerId(user));
     return loadOneInboundQuota(
       this.dataSource.manager,
       query.orderProductId,
@@ -374,16 +388,18 @@ export class AssemblyService {
    */
   async createBatch(dto: CreateAssemblyBatchDto, user: CurrentUserPayload) {
     const { createRequestId, ...payload } = dto;
+    const owner = orderOwnerId(user);
     return this.idempotency.execute({
       scope: 'assembly:create',
       requestId: createRequestId,
       user,
       payload,
       isolation: 'READ COMMITTED',
+      authorizeReplay: (mgr) => assertOrderProductVisible(mgr, dto.orderProductId, owner),
       work: async (mgr) => {
       await this.assertAssemblyWritable(mgr);
       await this.orderReferenceLock.lockByProductIds(mgr, [dto.orderProductId]);
-      const snap = await this.productSnapshot.loadOne(mgr, dto.orderProductId);
+      const snap = await this.productSnapshot.loadOne(mgr, dto.orderProductId, { orderOwnerId: owner });
       if (!snap) throw new BadRequestException('订单产品不存在，或所属订单已作废');
 
       // 分体行（含内轨等单部件行）同样要装配自身小零件，与整品行一样录批次
@@ -437,6 +453,7 @@ export class AssemblyService {
       await this.assertAssemblyWritable(mgr);
       const pre = await mgr.getRepository(AssemblyBatch).findOne({ where: { id } });
       if (!pre) throw new NotFoundException('装配批次不存在');
+      await assertOrderProductVisible(mgr, pre.orderProductId, orderOwnerId(user));
       // 只许创建人与装配主管角色（受数据范围约束，管理员与超级管理员均不例外）
       await this.ownership.assertCanModify('assembly', pre, user, '修改');
       // 统一锁顺序「先锁产品行全部批次行、再改本行」，与入库确认一致，避免交叉等待死锁
@@ -478,6 +495,7 @@ export class AssemblyService {
       await this.assertAssemblyWritable(mgr);
       const pre = await mgr.getRepository(AssemblyBatch).findOne({ where: { id } });
       if (!pre) throw new NotFoundException('装配批次不存在');
+      await assertOrderProductVisible(mgr, pre.orderProductId, orderOwnerId(user));
       await this.ownership.assertCanModify('assembly', pre, user, '删除');
       await loadInboundQuota(
         mgr,
@@ -577,8 +595,8 @@ export class AssemblyService {
    * 四数不另写聚合 SQL：直接复用 `findList`（与页面、闸门同一口径）——
    * 另写一份迟早分叉，届时「页面 100、导出 98」最难查（§4.4）。
    */
-  async exportExcel(query: QueryAssemblyDto): Promise<Buffer> {
-    const all = await this.findList({ ...query, page: 1, pageSize: EXPORT_ROW_LIMIT + 1 });
+  async exportExcel(query: QueryAssemblyDto, user: CurrentUserPayload): Promise<Buffer> {
+    const all = await this.findList({ ...query, page: 1, pageSize: EXPORT_ROW_LIMIT + 1 }, user);
     if (!all.list.length) {
       throw new BadRequestException('当前筛选条件下没有装配记录可导出，请调整筛选条件后重试');
     }
@@ -588,8 +606,7 @@ export class AssemblyService {
       );
     }
 
-    // 车间是字典值（workshop2 之类），导出必须落中文——车间拿表贴工位、对手工账（§4.4）
-    const labeler = dictLabeler(await loadDictLabels(this.dataSource, ['assembly_workshop']));
+    const labeler = dictLabeler(await loadDictLabels(this.dataSource, ['assembly_workshop', 'surface_type']));
 
     const wb = createWorkbook();
 
@@ -602,7 +619,9 @@ export class AssemblyService {
       { header: customerHeader },
       { header: '产品代码' },
       { header: '产品名称' },
+      { header: '组类型' },
       { header: '规格' },
+      { header: '表面处理' },
       { header: '装配车间' },
       { header: '订单数(支)' },
       { header: '已排产(支)' },
@@ -623,7 +642,9 @@ export class AssemblyService {
         customer.label(r),
         sanitizeItemCode(r.itemNo),
         r.productName || '',
+        r.groupTypeLabel || '—',
         r.dimensionText || '',
+        labeler('surface_type', r.surfaceType) || '—',
         r.assemblyWorkshops.map((w) => labeler('assembly_workshop', w)).join('/'),
         r.qtyPcs,
         r.plannedQty,
@@ -639,7 +660,7 @@ export class AssemblyService {
         r.overdue ? '是' : '',
       ]);
     }
-    styleSheet(ws, { centerColumns: [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18] });
+    styleSheet(ws, { centerColumns: [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20] });
 
     /* ---------- Sheet2：装配批次明细（汇总表那些产品的逐批记录） ---------- */
     const productIds = all.list.map((r) => r.orderProductId);

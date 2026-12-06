@@ -1,3 +1,4 @@
+import { orderOwnerFilter, orderRefFilter } from '../../common/utils/order-read-scope.util';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { DataSource } from 'typeorm';
 import { UNLINKED_CUSTOMER_CODE } from '@hb-oms/shared';
@@ -172,13 +173,13 @@ export class DashboardService {
               p.qty_pcs AS qtyPcs,
               p.qty_pcs - IFNULL(fin.out_qty, 0) AS deliveryOwed`;
 
-  async summary() {
+  async summary(ownerId: number | null) {
     const [cards, overdueOrders, upcomingOrders, recentOutsource, counts] = await Promise.all([
-      this.loadCards(),
-      this.loadOverdueOrders(),
-      this.loadUpcomingOrders(),
-      this.loadRecentOutsource(),
-      this.loadListCounts(),
+      this.loadCards(ownerId),
+      this.loadOverdueOrders(ownerId),
+      this.loadUpcomingOrders(ownerId),
+      this.loadRecentOutsource(ownerId),
+      this.loadListCounts(ownerId),
     ]);
 
     return {
@@ -206,7 +207,7 @@ export class DashboardService {
    * - 其余进行中订单归入「正常推进」；
    * - 周期或自定义日期范围按下单日期取数，「较上期」对比紧邻的前一个等长下单日期窗口。
    */
-  async deliveryRisk(query: QueryDeliveryRiskDto) {
+  async deliveryRisk(query: QueryDeliveryRiskDto, ownerId: number | null) {
     const hasCustomRange = Boolean(query.dateFrom || query.dateTo);
     if (hasCustomRange && query.days !== undefined) {
       throw new BadRequestException('统计周期与自定义日期范围不能同时使用');
@@ -226,8 +227,8 @@ export class DashboardService {
     const previousTo = shiftBusinessDate(dateFrom, -1);
     const previousFrom = shiftBusinessDate(dateFrom, -rangeDays);
     const [current, previous] = await Promise.all([
-      this.loadDeliveryRiskWindow(dateFrom, dateTo),
-      this.loadDeliveryRiskWindow(previousFrom, previousTo),
+      this.loadDeliveryRiskWindow(dateFrom, dateTo, ownerId),
+      this.loadDeliveryRiskWindow(previousFrom, previousTo, ownerId),
     ]);
 
     const item = (key: keyof Omit<DeliveryRiskCounts, 'total'>) => {
@@ -253,7 +254,8 @@ export class DashboardService {
     };
   }
 
-  private async loadDeliveryRiskWindow(dateFrom: string, dateTo: string): Promise<DeliveryRiskCounts> {
+  private async loadDeliveryRiskWindow(dateFrom: string, dateTo: string, ownerId: number | null): Promise<DeliveryRiskCounts> {
+    const owner = orderOwnerFilter(ownerId);
     const rows: any[] = await this.dataSource.query(
       `SELECT COUNT(*) AS total,
               SUM(CASE WHEN risk.hasOverdue = 1 THEN 1 ELSE 0 END) AS overdue,
@@ -270,12 +272,12 @@ export class DashboardService {
                                    AND p.delivery_date <= DATE_ADD(CURDATE(), INTERVAL ? DAY)
                                    AND p.qty_pcs - IFNULL(fin.out_qty, 0) > 0
                               THEN 1 ELSE 0 END) AS hasUpcoming
-                ${this.activeGroupsFrom}
+                ${this.activeGroupsFrom}${owner.sql}
                 AND o.order_date >= ?
                 AND o.order_date <= ?
                GROUP BY o.id
               ) risk`,
-      [UPCOMING_DAYS, ...this.activeGroupsParams, dateFrom, dateTo],
+      [UPCOMING_DAYS, ...this.activeGroupsParams, ...owner.params, dateFrom, dateTo],
     );
     const row = rows?.[0] ?? {};
     return {
@@ -298,7 +300,9 @@ export class DashboardService {
    *
    * 前两个数与列表用同一 FROM/条件，保证角标与列表口径一致。
    */
-  private async loadListCounts() {
+  private async loadListCounts(ownerId: number | null) {
+    const owner = orderOwnerFilter(ownerId);
+    const outsourceOwner = orderRefFilter(ownerId, 'op.order_id');
     const [owedRows, osRows] = await Promise.all([
       this.dataSource.query(
         // ⚠️ 占位符顺序 = SQL 文本顺序：SELECT 里的 INTERVAL ? 在 FROM/WHERE 的占位符之前
@@ -310,11 +314,14 @@ export class DashboardService {
                        AND p.delivery_date >= CURDATE()
                        AND p.delivery_date <= DATE_ADD(CURDATE(), INTERVAL ? DAY)
                        AND p.qty_pcs - IFNULL(fin.out_qty, 0) > 0 THEN 1 END) AS upcomingCnt
-         ${this.activeGroupsFrom}`,
-        [UPCOMING_DAYS, ...this.activeGroupsParams],
+         ${this.activeGroupsFrom}${owner.sql}`,
+        [UPCOMING_DAYS, ...this.activeGroupsParams, ...owner.params],
       ),
       // 外发回厂流水总条数（列表被 TOP_LIMIT 截断，角标要显示总数）
-      this.dataSource.query('SELECT COUNT(*) AS cnt FROM t_outsource_part'),
+      this.dataSource.query(
+        `SELECT COUNT(*) AS cnt FROM t_outsource_part op WHERE 1 = 1${outsourceOwner.sql}`,
+        outsourceOwner.params,
+      ),
     ]);
     return {
       overdueOrders: Number(owedRows?.[0]?.overdueCnt) || 0,
@@ -328,7 +335,8 @@ export class DashboardService {
    * public：数据大屏（screen 模块）复用同一批行与口径，不另写 SQL。
    * `totalQty`（进行中订单总支数）首页不用，供大屏算完成率 / 发货率的分母。
    */
-  async loadCards() {
+  async loadCards(ownerId: number | null = null) {
+    const owner = orderOwnerFilter(ownerId);
     const rows: any[] = await this.dataSource.query(
       `SELECT COUNT(DISTINCT o.id) AS activeOrders,
               SUM(p.qty_pcs) AS totalQty,
@@ -338,8 +346,8 @@ export class DashboardService {
                                    AND p.delivery_date < CURDATE()
                                    AND p.qty_pcs - IFNULL(fin.out_qty, 0) > 0
                                   THEN o.id END) AS overdueOrders
-       ${this.activeGroupsFrom}`,
-      this.activeGroupsParams,
+       ${this.activeGroupsFrom}${owner.sql}`,
+      [...this.activeGroupsParams, ...owner.params],
     );
     const r = rows?.[0] ?? {};
     return {
@@ -355,53 +363,56 @@ export class DashboardService {
    * 客户发货欠数 TOP N（数据大屏用）：同 activeGroupsFrom 的进行中产品行，
    * 欠数**逐产品行取正**再按客户汇总（同 loadCards 口径：A 产品超发抵不了 B 产品欠的货）。
    */
-  async loadCustomerOwedTop(limit: number, customerNameHidden = false): Promise<Array<{ customerName: string; deliveryOwed: number }>> {
+  async loadCustomerOwedTop(limit: number, customerNameHidden = false, ownerId: number | null = null): Promise<Array<{ customerName: string; deliveryOwed: number }>> {
+    const owner = orderOwnerFilter(ownerId);
     const customer = customerNameHidden
       ? `COALESCE(${orderCustomerCodeSql()}, IF(NULLIF(TRIM(o.customer_name), '') IS NULL, '（未填客户）', ?)) COLLATE utf8mb4_bin`
       : "IFNULL(NULLIF(o.customer_name, ''), '（未填客户）')";
     const rows: any[] = await this.dataSource.query(
       `SELECT ${customer} AS customerName,
               SUM(GREATEST(p.qty_pcs - IFNULL(fin.out_qty, 0), 0)) AS deliveryOwed
-       ${this.activeGroupsFrom}
+       ${this.activeGroupsFrom}${owner.sql}
        GROUP BY customerName
        HAVING deliveryOwed > 0
        ORDER BY deliveryOwed DESC
        LIMIT ?`,
-      [...(customerNameHidden ? [UNLINKED_CUSTOMER_CODE] : []), ...this.activeGroupsParams, limit],
+      [...(customerNameHidden ? [UNLINKED_CUSTOMER_CODE] : []), ...this.activeGroupsParams, ...owner.params, limit],
     );
     return rows.map((r) => ({ customerName: r.customerName, deliveryOwed: Number(r.deliveryOwed) || 0 }));
   }
 
   /** 逾期未发货：交期已过且仍欠发货，逾期最久排最前 */
   /** public：数据大屏复用 */
-  async loadOverdueOrders(): Promise<DashboardOwedRow[]> {
+  async loadOverdueOrders(ownerId: number | null = null): Promise<DashboardOwedRow[]> {
+    const owner = orderOwnerFilter(ownerId);
     const rows: any[] = await this.dataSource.query(
       `SELECT ${this.owedRowColumns},
               DATEDIFF(CURDATE(), p.delivery_date) AS days
-       ${this.activeGroupsFrom}
+       ${this.activeGroupsFrom}${owner.sql}
          AND p.delivery_date IS NOT NULL
          AND p.delivery_date < CURDATE()
          AND p.qty_pcs - IFNULL(fin.out_qty, 0) > 0
        ORDER BY p.delivery_date ASC, p.id ASC
        LIMIT ?`,
-      [...this.activeGroupsParams, TOP_LIMIT],
+      [...this.activeGroupsParams, ...owner.params, TOP_LIMIT],
     );
     return rows.map((r) => this.toOwedRow(r));
   }
 
   /** 临近交期：今天起 7 天内到期且仍欠发货（今天当天计入，days=0） */
-  private async loadUpcomingOrders(): Promise<DashboardOwedRow[]> {
+  private async loadUpcomingOrders(ownerId: number | null): Promise<DashboardOwedRow[]> {
+    const owner = orderOwnerFilter(ownerId);
     const rows: any[] = await this.dataSource.query(
       `SELECT ${this.owedRowColumns},
               DATEDIFF(p.delivery_date, CURDATE()) AS days
-       ${this.activeGroupsFrom}
+       ${this.activeGroupsFrom}${owner.sql}
          AND p.delivery_date IS NOT NULL
          AND p.delivery_date >= CURDATE()
          AND p.delivery_date <= DATE_ADD(CURDATE(), INTERVAL ? DAY)
          AND p.qty_pcs - IFNULL(fin.out_qty, 0) > 0
        ORDER BY p.delivery_date ASC, p.id ASC
        LIMIT ?`,
-      [...this.activeGroupsParams, UPCOMING_DAYS, TOP_LIMIT],
+      [...this.activeGroupsParams, ...owner.params, UPCOMING_DAYS, TOP_LIMIT],
     );
     return rows.map((r) => this.toOwedRow(r));
   }
@@ -413,7 +424,8 @@ export class DashboardService {
    * 也没有"还在外面没回"的记录，那张卡已无法计算（见 DashboardOutsourceRow 注释）。
    */
   /** public：数据大屏复用 */
-  async loadRecentOutsource(): Promise<DashboardOutsourceRow[]> {
+  async loadRecentOutsource(ownerId: number | null = null): Promise<DashboardOutsourceRow[]> {
+    const owner = orderRefFilter(ownerId, 'op.order_id');
     const rows: any[] = await this.dataSource.query(
       // 规格取订单产品行的 dimension_mm 而非本表的 dimension_text 快照：
       // 后者是「350mm」这类展示串，切「寸」视图需要数值才能换算（见接口注释）
@@ -431,9 +443,10 @@ export class DashboardService {
          FROM t_outsource_part op
          LEFT JOIN t_order_part_group g ON g.id = op.order_part_group_id
          LEFT JOIN t_order_product p ON p.id = op.order_product_id
+        WHERE 1 = 1${owner.sql}
         ORDER BY op.back_date DESC, op.id DESC
         LIMIT ?`,
-      [TOP_LIMIT],
+      [...owner.params, TOP_LIMIT],
     );
     return rows.map((r) => ({
       id: Number(r.id),

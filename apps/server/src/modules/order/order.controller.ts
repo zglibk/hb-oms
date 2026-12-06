@@ -53,8 +53,8 @@ export class OrderController {
    */
   @Get('staff-options')
   @RequirePermissions('order')
-  async staffOptions() {
-    return this.service.staffOptions();
+  async staffOptions(@CurrentUser() user: CurrentUserPayload) {
+    return this.service.staffOptions(user);
   }
 
   /**
@@ -63,8 +63,8 @@ export class OrderController {
    */
   @Get('ledger')
   @RequirePermissions('ledger')
-  async ledger(@Query() query: QueryLedgerDto) {
-    return this.ledgerService.findLedger(query);
+  async ledger(@Query() query: QueryLedgerDto, @CurrentUser() user: CurrentUserPayload) {
+    return this.ledgerService.findLedger(query, user);
   }
 
   /**
@@ -73,8 +73,8 @@ export class OrderController {
    */
   @Get('ledger/detail')
   @RequirePermissions('ledger')
-  async ledgerDetail(@Query() query: QueryLedgerDetailDto) {
-    return this.ledgerService.findRowDetail(query.orderProductId);
+  async ledgerDetail(@Query() query: QueryLedgerDetailDto, @CurrentUser() user: CurrentUserPayload) {
+    return this.ledgerService.findRowDetail(query.orderProductId, user);
   }
 
   /**
@@ -85,8 +85,8 @@ export class OrderController {
   @Get('ledger/export')
   @RequirePermissions('ledger:export')
   @SkipTransform()
-  async ledgerExport(@Query() query: QueryLedgerDto, @Res() res: Response) {
-    const buf = await this.ledgerService.exportExcel(query);
+  async ledgerExport(@Query() query: QueryLedgerDto, @Res() res: Response, @CurrentUser() user: CurrentUserPayload) {
+    const buf = await this.ledgerService.exportExcel(query, user);
     res.setHeader(
       'Content-Type',
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -106,8 +106,8 @@ export class OrderController {
   @Get('export/total-plan')
   @RequirePermissions('order:export')
   @SkipTransform()
-  async exportTotalPlan(@Query() query: QueryOrderDto, @Res() res: Response) {
-    const buf = await this.ledgerService.exportTotalPlan(query);
+  async exportTotalPlan(@Query() query: QueryOrderDto, @Res() res: Response, @CurrentUser() user: CurrentUserPayload) {
+    const buf = await this.ledgerService.exportTotalPlan(query, user);
     res.setHeader(
       'Content-Type',
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -136,8 +136,9 @@ export class OrderController {
     @Param('id', ParseIntPipe) id: number,
     @Req() req: Request,
     @Res() res: Response,
+    @CurrentUser() user: CurrentUserPayload,
   ) {
-    const order = await this.service.findOne(id); // 不存在直接 404，省得白起浏览器
+    const order = await this.service.findOne(id, user); // 不存在直接 404，省得白起浏览器
     if (order.status === ORDER_STATUS.CANCELLED) {
       throw new BadRequestException('订单已作废，不能导出生产任务单');
     }

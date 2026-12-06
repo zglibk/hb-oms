@@ -1,3 +1,5 @@
+import { CurrentUser, CurrentUserPayload } from '../../common/decorators/current-user.decorator';
+import { orderOwnerId } from '../../common/utils/order-read-scope.util';
 import { CustomerDisplayInterceptor } from '../../common/interceptors/customer-display.interceptor';
 import { Controller, Get, Query, UseInterceptors } from '@nestjs/common';
 import { DashboardService } from './dashboard.service';
@@ -21,14 +23,14 @@ export class DashboardController {
    */
   @Get('summary')
   @RequirePermissions('stat:dashboard')
-  async summary() {
-    return this.service.summary();
+  async summary(@CurrentUser() user: CurrentUserPayload) {
+    return this.service.summary(orderOwnerId(user));
   }
 
   /** 首页交付风险分布；与汇总接口共用看板查看权限。 */
   @Get('delivery-risk')
   @RequirePermissions('stat:dashboard')
-  async deliveryRisk(@Query() query: QueryDeliveryRiskDto) {
-    return this.service.deliveryRisk(query);
+  async deliveryRisk(@Query() query: QueryDeliveryRiskDto, @CurrentUser() user: CurrentUserPayload) {
+    return this.service.deliveryRisk(query, orderOwnerId(user));
   }
 }
