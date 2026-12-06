@@ -11,6 +11,38 @@
 | [CLAUDE.md](./CLAUDE.md) | **工程规范唯一权威**：架构分层、命名与状态常量约束、迁移三步法、接口四要素、验收方式、部署铁律、协作约定 |
 | [订单跟踪系统(hb-oms)设计文档-V1.0.md](./订单跟踪系统(hb-oms)设计文档-V1.0.md) | **业务口径唯一权威**：数据模型、状态机、四数口径、边界不变式、里程碑 |
 
+## 系统架构图
+
+生产环境由 Nginx 提供门户和管理后台的静态页面。用户进入后台后，浏览器通过同一入口请求业务数据和附件。图中实线表示访问或读写，虚线表示构建时引用共享包。
+
+```mermaid
+flowchart TB
+    accTitle: 海宝五金订单跟踪系统架构
+    accDescr: Nginx 向浏览器提供门户、管理后台和上传文件，并转发业务请求。NestJS 服务读写 MySQL 和上传目录，前后端共用业务规则。
+
+    browser["用户浏览器"] --> nginx["Nginx"]
+    subgraph pages["页面"]
+        portal["静态门户"]
+        web["Vue 3 管理后台"]
+    end
+    nginx -->|"/oms/"| portal
+    nginx -->|"/oms/admin/"| web
+    nginx -->|"/oms/api/"| api
+
+    subgraph server["NestJS 模块化单体"]
+        api["JWT 鉴权与接口权限"] --> services["订单、生产、库存与台账"]
+    end
+
+    services -->|"TypeORM"| db[("MySQL · haibao_oms")]
+    services -->|"保存附件"| uploads["上传文件目录"]
+    nginx -->|"/oms/uploads/"| uploads
+
+    shared["@hb-oms/shared"] -.->|"ESM"| web
+    shared -.->|"CommonJS"| services
+```
+
+生产环境中，后台页面向 `/oms/api/` 发起业务请求，Nginx 将其转发至 PM2 托管的 NestJS 服务（`8100` 端口，前缀 `/api/`）。本地开发时，[Vite](./apps/web/vite.config.ts) 在 `5174` 端口提供页面，将 `/api` 和 `/uploads` 代理到同一后端。前后端从[共享包](./packages/shared/src/index.ts)取用相同的业务状态和单位换算规则。
+
 ## 目录结构
 
 ```
