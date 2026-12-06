@@ -154,6 +154,26 @@ const constantRoutes: RouteRecordRaw[] = [
         meta: { title: '出入库单录入', activeMenu: '/finished-stock' },
       },
       {
+        path: 'stocktake/detail',
+        name: 'StocktakeDetail',
+        component: () => import('@/views/stocktake/detail.vue'),
+        meta: { title: '盘点单详情', activeMenu: '/stocktake', permissions: ['stocktake'] },
+      },
+      {
+        path: 'stocktake/pending-products',
+        name: 'StocktakePendingProducts',
+        component: () => import('@/views/stocktake/register.vue'),
+        props: { kind: 'pending' },
+        meta: { title: '待归属成品', activeMenu: '/stocktake', permissions: ['stocktake'] },
+      },
+      {
+        path: 'stocktake/unassigned-products',
+        name: 'StocktakeUnassignedProducts',
+        component: () => import('@/views/stocktake/register.vue'),
+        props: { kind: 'unassigned' },
+        meta: { title: '无订单成品库存', activeMenu: '/stocktake', permissions: ['stocktake'] },
+      },
+      {
         // 人事档案字段多（基本信息/教育背景/用工属性/车间属性四段），弹窗塞不下，改子页面
         path: 'hr/employee/form',
         name: 'EmployeeForm',

@@ -348,6 +348,10 @@
           </div>
         </el-tab-pane>
 
+        <el-tab-pane v-if="canStocktakeSettings" label="盘点设置" name="stocktake" lazy>
+          <StocktakeSettings />
+        </el-tab-pane>
+
         <!-- 自动滚动：每张列表独立设置，默认统一沿用数据大屏原速度 22px/s -->
         <el-tab-pane label="滚动速度" name="scroll">
           <el-form :model="form" label-width="150px" class="config-form" v-loading="loading">
@@ -498,7 +502,7 @@
 
         <!-- 数据库运维：仅内置超级管理员可见，固定白名单动作，不开放命令输入。 -->
         <el-tab-pane
-          v-permission.hide="'system:danger'"
+          v-if="canDatabaseOps"
           label="数据库运维"
           name="databaseOps"
         >
@@ -515,6 +519,7 @@
 </template>
 
 <script setup lang="ts">
+import StocktakeSettings from '@/views/stocktake/StocktakeSettings.vue';
 // keep-alive 缓存键取组件 name；本项目多数页面文件同名 index.vue，
 // 不显式命名会导致缓存互相顶替、onActivated 打在错误实例上（刷新失效）。
 defineOptions({ name: 'SystemConfigPage' });
@@ -543,6 +548,8 @@ import {
   AUTO_SCROLL_SPEED_DEFAULT,
   AUTO_SCROLL_SPEED_MAX,
   AUTO_SCROLL_SPEED_MIN,
+  SUPER_ADMIN_ROLE_CODE,
+  SUPER_ADMIN_USERNAME,
   isSystemAdministrator,
 } from '@hb-oms/shared';
 
@@ -555,16 +562,29 @@ const userStore = useUserStore();
 const canChangeCustomerName = computed(() =>
   isSystemAdministrator(userStore.userInfo?.username, userStore.roles) && userStore.hasPermission('config:update'),
 );
+const canStocktakeSettings = computed(() =>
+  isSystemAdministrator(userStore.userInfo?.username, userStore.roles) && userStore.hasPermission('config:update'),
+);
+const canDatabaseOps = computed(() => userStore.userInfo?.username === SUPER_ADMIN_USERNAME
+  && userStore.roles.includes(SUPER_ADMIN_ROLE_CODE) && userStore.hasPermission('system:danger'));
 const canCleanup = computed(() => userStore.canCleanupBusinessData());
-const validTabs = ['company', 'loginBg', 'fields', 'query', 'scroll', 'dataPerm', 'screen', 'databaseOps', 'danger'] as const;
+const validTabs = ['company', 'loginBg', 'fields', 'query', 'stocktake', 'scroll', 'dataPerm', 'screen', 'databaseOps', 'danger'] as const;
 type TabName = (typeof validTabs)[number];
 const requestedTab = route.query.tab as TabName;
 const initialTab = validTabs.includes(requestedTab) && (requestedTab !== 'danger' || canCleanup.value)
+  && (requestedTab !== 'stocktake' || canStocktakeSettings.value)
+  && (requestedTab !== 'databaseOps' || canDatabaseOps.value)
   ? requestedTab
   : 'company';
 const activeTab = ref<TabName>(initialTab);
 watch(canCleanup, (allowed) => {
   if (!allowed && activeTab.value === 'danger') activeTab.value = 'company';
+});
+watch(canStocktakeSettings, (allowed) => {
+  if (!allowed && activeTab.value === 'stocktake') activeTab.value = 'company';
+});
+watch(canDatabaseOps, (allowed) => {
+  if (!allowed && activeTab.value === 'databaseOps') activeTab.value = 'company';
 });
 // URL 反映状态：Tab 切换同步到 query，支持深链/刷新保持
 watch(activeTab, (tab) => {

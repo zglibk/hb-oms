@@ -1,3 +1,6 @@
+import { StocktakeLateService, type LateCorrection } from '../../common/services/stocktake-late.service';
+import { IdempotencyService } from '../../common/services/idempotency.service';
+import { InventoryEventsService, inventorySecond, partInventoryKey } from '../../common/services/inventory-events.service';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, Repository } from 'typeorm';
@@ -49,6 +52,9 @@ export class PartStockService {
     @InjectRepository(PartBalance) private readonly balanceRepo: Repository<PartBalance>,
     @InjectRepository(PartAdjust) private readonly adjustRepo: Repository<PartAdjust>,
     private readonly dataSource: DataSource,
+    private readonly inventory: InventoryEventsService,
+    private readonly late: StocktakeLateService,
+    private readonly idempotency: IdempotencyService,
   ) {}
 
   /* ==================== 查询 ==================== */
@@ -116,8 +122,43 @@ export class PartStockService {
    * 期初录入（source=opening）与手工调整（manual）走同一入口，只是来源标记不同。
    * 全程在事务内对余量行加悲观锁，防并发累加丢失。
    */
+  adjustPreview(dto: AdjustPartStockDto) {
+    return this.late.preview(this.dataSource.manager, 'part', this.movements(dto));
+  }
+
+  private movements(dto: AdjustPartStockDto) {
+    if (!dto.occurredAt || dto.physical === false || dto.source === PART_ADJUST_SOURCE.OPENING) return [];
+    return [{ stockKey: partInventoryKey(this.normalizeDimension(dto)),
+      occurredAt: inventorySecond(dto.occurredAt), delta: dto.delta }];
+  }
+
   async adjust(dto: AdjustPartStockDto, user: CurrentUserPayload) {
-    return this.dataSource.transaction((mgr) => this.adjustInTx(mgr, dto, user));
+    if (!dto.occurredAt) throw new BadRequestException('请填写部件变动发生时间');
+    const movements = this.movements(dto);
+    const work = async (mgr: EntityManager) => {
+      await this.inventory.lock(mgr, ['part'], Boolean(movements.length));
+      const preview = this.late.authorize(await this.late.preview(mgr, 'part', movements), dto.lateVersion, user);
+      const eventRef = dto.requestId ? `adjust:${dto.requestId}` : '';
+      if (preview.rows.length && !eventRef) throw new BadRequestException('请刷新页面后确认补单');
+      const correct = async (correction: LateCorrection) => {
+        const result = await this.adjustInTx(mgr, {
+          ...dto, delta: correction.delta, occurredAt: undefined, reason: '迟到部件流水的盘点更正',
+        }, user, { id: correction.taskId });
+        await this.late.record(mgr, 'part', correction, `flow:${result.flowId}`, eventRef, user);
+        return result;
+      };
+      for (const correction of preview.corrections.filter((entry) => entry.delta > 0)) await correct(correction);
+      const result = await this.adjustInTx(mgr, dto, user);
+      for (const correction of preview.corrections.filter((entry) => entry.delta < 0)) {
+        result.quantity = (await correct(correction)).quantity;
+      }
+      return result;
+    };
+    const { requestId, ...payload } = dto;
+    return requestId
+      ? this.idempotency.execute({ scope: 'part-stock:adjust', requestId, user, payload,
+        isolation: 'READ COMMITTED', work })
+      : this.dataSource.transaction('READ COMMITTED', work);
   }
 
   /**
@@ -125,10 +166,16 @@ export class PartStockService {
    * 批量必须全有全无——部件台账是累加语义，部分成功后用户改完坏行重提整批，
    * 已成功的行会被加第二次，直接把账做错。
    */
-  async adjustInTx(mgr: EntityManager, dto: AdjustPartStockDto, user: CurrentUserPayload) {
+  async adjustInTx(mgr: EntityManager, dto: AdjustPartStockDto, user: CurrentUserPayload,
+    stocktake?: { id: number; reverse?: boolean },
+  ) {
+    const occurredAt = dto.occurredAt ? inventorySecond(dto.occurredAt) : undefined;
+    await this.inventory.lock(mgr, ['part']);
     const dim = this.normalizeDimension(dto);
     {
       const balance = await this.lockOrCreateBalance(mgr, dim, user);
+      const stockKey = partInventoryKey(balance);
+      await this.inventory.assertWritable(mgr, 'part', [stockKey], stocktake?.id);
       const next = (balance.quantity || 0) + dto.delta;
       if (next < 0) {
         throw new BadRequestException(
@@ -142,11 +189,12 @@ export class PartStockService {
         ...auditOnUpdate(user),
       });
 
-      await mgr.getRepository(PartAdjust).save(
+      const flow = await mgr.getRepository(PartAdjust).save(
         mgr.getRepository(PartAdjust).create({
           balanceId: balance.id,
           ...dim,
-          source: dto.source ?? PART_ADJUST_SOURCE.MANUAL,
+          source: stocktake ? (stocktake.reverse ? PART_ADJUST_SOURCE.STOCKTAKE_REVERSE : PART_ADJUST_SOURCE.STOCKTAKE)
+            : dto.source ?? PART_ADJUST_SOURCE.MANUAL,
           delta: dto.delta,
           quantityAfter: next,
           reason: dto.reason,
@@ -155,7 +203,12 @@ export class PartStockService {
         }),
       );
 
-      return { id: balance.id, quantity: next, delta: dto.delta };
+      await this.inventory.append(mgr, {
+        ledger: 'part', stockKey, sourceRef: `flow:${flow.id}`, unit: 'piece',
+        bookDelta: dto.delta, physicalDelta: occurredAt && dto.physical !== false ? dto.delta : 0,
+        occurredAt: dto.physical === false ? null : occurredAt, effectiveAt: occurredAt,
+      });
+      return { id: balance.id, flowId: flow.id, quantity: next, delta: dto.delta };
     }
   }
 
@@ -227,9 +280,11 @@ export class PartStockService {
       { header: '调整量(±)*' },
       { header: '调整原因*' },
       { header: '备注' },
+      { header: '实际发生时间*' },
+      { header: '实物流转（是/否）' },
     ];
-    ws.addRow(['53#', '外轨', '', '普通,自锁', '三节轨', '1.2', 450, 200, '期初补录', '示例行，导入前请删除']);
-    ws.addRow(['53#', '内轨', '左', '普通,卡口', '三节轨', '1.2', 450, -30, '盘盈盘亏', '负数表示扣减']);
+    ws.addRow(['53#', '外轨', '', '普通,自锁', '三节轨', '1.2', 450, 200, '期初补录', '示例行，导入前请删除', '', '否']);
+    ws.addRow(['53#', '内轨', '左', '普通,卡口', '三节轨', '1.2', 450, -30, '盘盈盘亏', '负数表示扣减', '', '否']);
     styleSheet(ws, { centerColumns: [2, 3, 5, 7, 8] });
 
     addTipsSheet(wb, [
@@ -244,6 +299,8 @@ export class PartStockService {
       ['料厚 / 规格(mm)', '留空按「不区分」处理。注意：产品代码、部件、边别、节数、产品类型、料厚、规格这 7 项共同决定是哪一行台账，任一项不同就是另一行。'],
       ['调整量(±)', '必填，整数。正数增加、负数扣减，**不能填 0**。调整后余量为负会被拒绝。'],
       ['调整原因', '必填，会记进流水，如 期初补录 / 盘盈盘亏 / 录错纠正。'],
+      ['实际发生时间', '填写实际北京时间，格式 YYYY-MM-DD HH:mm:ss。账务纠错填归属时间。'],
+      ['实物流转', '填写「是」或「否」，留空按「是」。迟到实物流转涉及已完成的盘点时，须逐笔预览并确认。'],
       ['导入规则', '整批校验通过才落库；任一行有问题会列出逐行原因并**整批回滚**，不会导入一半。'],
     ]);
 
@@ -269,8 +326,8 @@ export class PartStockService {
 
     ws.eachRow((row, idx) => {
       if (idx === 1) return; // 表头
-      const [itemNo, partLabel, sideLabel, typeText, railLabel, thickness, dimension, delta, reason, remark] =
-        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map((c) => cellString(row.getCell(c)));
+      const [itemNo, partLabel, sideLabel, typeText, railLabel, thickness, dimension, delta, reason, remark, occurredAt, physicalText] =
+        [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12].map((c) => cellString(row.getCell(c)));
       // 整行空则跳过（用户在模板尾部留了空行是常事，不该当成错误）
       if (![itemNo, partLabel, sideLabel, typeText, railLabel, thickness, dimension, delta, reason].some(Boolean)) return;
 
@@ -319,6 +376,13 @@ export class PartStockService {
       }
 
       if (!reason) rowErrors.push('调整原因必填');
+      try {
+        inventorySecond(occurredAt);
+      } catch {
+        rowErrors.push('请填写实际发生时间，精确到秒且不能晚于当前时间');
+      }
+      if (physicalText && physicalText !== '是' && physicalText !== '否') rowErrors.push('实物流转须填「是」或「否」');
+
 
       if (rowErrors.length) {
         errors.push(`${at}：${rowErrors.join('；')}`);
@@ -338,6 +402,8 @@ export class PartStockService {
           delta: deltaNum,
           reason,
           remark: remark || undefined,
+          occurredAt,
+          physical: physicalText !== '否',
           source: PART_ADJUST_SOURCE.MANUAL,
         },
       });
@@ -351,6 +417,9 @@ export class PartStockService {
       let affected = 0;
       for (const p of parsed) {
         try {
+          await this.inventory.lock(mgr, ['part'], true);
+          const preview = await this.late.preview(mgr, 'part', this.movements(p.dto));
+          if (preview.rows.length) throw new BadRequestException('该行影响已完成的盘点，请录入单笔调整并确认净差');
           await this.adjustInTx(mgr, p.dto, user);
           affected += 1;
         } catch (e: any) {

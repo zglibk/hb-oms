@@ -334,11 +334,7 @@
               <el-table-column label="产品名称" prop="productName" min-width="110" show-overflow-tooltip />
               <el-table-column :label="owedDimLabel" width="92" align="center">
                 <template #header>
-                  <el-tooltip content="点击切换本表 mm / 寸" placement="top">
-                    <button type="button" class="dim-toggle" @click="toggleDimUnit('owed')">
-                      {{ owedDimLabel }}<el-icon><Switch /></el-icon>
-                    </button>
-                  </el-tooltip>
+                  <AppDimensionToggle :label="owedDimLabel" @toggle="toggleOwedDimUnit" />
                 </template>
                 <template #default="{ row }">{{ owedDimText(row.dimensionMm) }}</template>
               </el-table-column>
@@ -443,11 +439,7 @@
               </el-table-column>
               <el-table-column :label="outDimLabel" width="92" align="center">
                 <template #header>
-                  <el-tooltip content="点击切换本表 mm / 寸" placement="top">
-                    <button type="button" class="dim-toggle" @click="toggleDimUnit('out')">
-                      {{ outDimLabel }}<el-icon><Switch /></el-icon>
-                    </button>
-                  </el-tooltip>
+                  <AppDimensionToggle :label="outDimLabel" @toggle="toggleOutDimUnit" />
                 </template>
                 <template #default="{ row }">{{ outDimText(row.dimensionMm) }}</template>
               </el-table-column>
@@ -499,7 +491,7 @@ import { computed, nextTick, onActivated, onMounted, onUnmounted, ref, watch, ty
 import { useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import {
-  Tickets, Tools, Van, Warning, Clock, CircleCheck, Switch, Calendar, DArrowLeft, Bell,
+  Tickets, Tools, Van, Warning, Clock, CircleCheck, Calendar, DArrowLeft, Bell,
   Sunrise, Sunny, Moon, MoonNight, CoffeeCup,
 } from '@element-plus/icons-vue';
 import {
@@ -533,7 +525,7 @@ import {
 } from '@/api/dashboard';
 import { useUserStore } from '@/stores/user';
 import { useAnnouncementStore } from '@/stores/announcement';
-import { DIMENSION_UNIT, FINISHED_BIZ_TYPE, sideLabel } from '@/constants/dict';
+import { FINISHED_BIZ_TYPE, sideLabel } from '@/constants/dict';
 import { loadDict } from '@/composables/useDict';
 import { useAutoScroll } from '@/composables/useAutoScroll';
 import { useDimensionView } from '@/composables/useDimensionView';
@@ -543,6 +535,7 @@ import { getCalendarBrief } from '@/utils/calendar-info';
 import { welcomeTip, type TipData } from './welcome-tips';
 import AppStatCard from '@/components/AppStatCard.vue';
 import AppChart from '@/components/AppChart.vue';
+import AppDimensionToggle from '@/components/AppDimensionToggle.vue';
 import SevenSegNumber from '@/components/SevenSegNumber.vue';
 import WelcomeRailArt from './WelcomeRailArt.vue';
 import WelcomeFireworks from './WelcomeFireworks.vue';
@@ -764,13 +757,8 @@ async function loadRisk() {
  * 开关就在本表表头上，**各管各的**：左右两张表各调一次 useDimensionView，
  * 初值都取系统配置的默认单位，手动切换只影响本表。只影响展示不改库。
  */
-const { viewUnit: owedDimUnit, colLabel: owedDimLabel, text: owedDimText } = useDimensionView();
-const { viewUnit: outDimUnit, colLabel: outDimLabel, text: outDimText } = useDimensionView();
-/** 按表名取 ref 再切：模板里顶层 ref 会被自动解包，直接把 ref 当参数传进来拿到的只是字符串 */
-function toggleDimUnit(table: 'owed' | 'out') {
-  const unit = table === 'owed' ? owedDimUnit : outDimUnit;
-  unit.value = unit.value === DIMENSION_UNIT.INCH ? DIMENSION_UNIT.MM : DIMENSION_UNIT.INCH;
-}
+const { colLabel: owedDimLabel, text: owedDimText, toggle: toggleOwedDimUnit } = useDimensionView();
+const { colLabel: outDimLabel, text: outDimText, toggle: toggleOutDimUnit } = useDimensionView();
 
 const summary = ref<DashboardSummary>({
   cards: { activeOrders: 0, productionOwed: 0, deliveryOwed: 0, overdueOrders: 0 },
@@ -1954,14 +1942,6 @@ export default { name: 'HomeDashboard' };
 /* 典型笔记本 CSS 视口（1366×768、1536×864、1920×900）及更小屏幕不展示中段双卡。 */
 @media (max-width: 1599px), (max-height: 900px) {
   .overview-row { display: none; }
-}
-/* 「规格」列表头即单位开关：保持表头原样式，只加切换图标与悬停反馈 */
-.dim-toggle {
-  display: inline-flex; align-items: center; gap: 3px;
-  padding: 0; border: 0; background: none;
-  font: inherit; color: inherit; cursor: pointer; white-space: nowrap;
-  .el-icon { font-size: 12px; color: var(--el-color-primary); }
-  &:hover { color: var(--el-color-primary); }
 }
 /* 窄屏两卡上下叠放时的间距用 row-gap（只出现在两卡之间），**不要给卡片加 margin-bottom**：
    宽屏两卡并排时那截 margin 会垫在页面最底部，与 el-main 的底部内边距叠加，

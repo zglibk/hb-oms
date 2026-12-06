@@ -191,6 +191,7 @@ export interface FinishedDocPayload {
 export type CreateFinishedDocPayload = FinishedDocPayload & { createRequestId: string };
 
 export interface ReversePayload {
+  lateVersion?: string;
   createRequestId: string;
   docDate: string;
   reason: string;
@@ -200,6 +201,9 @@ export interface ReversePayload {
 
 export const getFinishedDocList = (params: FinishedDocQuery) =>
   request.get<any, PageResult<FinishedDocRow>>('/api/finished-stock', { params });
+
+export const getFinishedShutdownStatus = () =>
+  request.get<unknown, { frozen: boolean }>('/api/finished-stock/shutdown-status', { __silent: true } as any);
 
 export const getFinishedDocDetail = (id: number) =>
   request.get<any, FinishedDocRow & { totalQty: number }>(`/api/finished-stock/${id}`);
@@ -312,10 +316,25 @@ export interface FinishSyncResult {
   reopened?: string[];
 }
 
-export const confirmFinishedDoc = (id: number) =>
-  request.post<any, FinishSyncResult>(`/api/finished-stock/${id}/confirm`);
+export interface FinishedConfirmation {
+  occurredAt: string;
+  lateVersion?: string;
+  requestId?: string;
+}
+export interface LateMovementPreview {
+  version: string;
+  rows: Array<{ lineId: number; docNo: string; priorDelta: number; delta: number }>;
+}
+
+export const previewFinishedConfirmation = (id: number, data: FinishedConfirmation) =>
+  request.post<unknown, LateMovementPreview>(`/api/finished-stock/${id}/confirm-preview`, data);
+export const confirmFinishedDoc = (id: number, data: FinishedConfirmation) =>
+  request.post<any, FinishSyncResult>(`/api/finished-stock/${id}/confirm`, data);
 
 export const cancelFinishedDoc = (id: number) => request.post(`/api/finished-stock/${id}/cancel`);
+
+export const previewFinishedReversal = (id: number, data: ReversePayload) =>
+  request.post<unknown, LateMovementPreview>(`/api/finished-stock/${id}/reverse-preview`, data);
 
 export const reverseFinishedDoc = (id: number, data: ReversePayload) =>
   request.post<any, { id: number; docNo: string } & FinishSyncResult>(

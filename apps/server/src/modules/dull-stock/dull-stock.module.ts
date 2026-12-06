@@ -19,5 +19,6 @@ import { PrintConfigModule } from '../print-config/print-config.module';
   imports: [TypeOrmModule.forFeature([DullStock, DullStockFlow]), PrintConfigModule],
   controllers: [DullStockController],
   providers: [DullStockService],
+  exports: [DullStockService],
 })
 export class DullStockModule {}

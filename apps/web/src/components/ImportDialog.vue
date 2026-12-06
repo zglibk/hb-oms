@@ -47,9 +47,9 @@
     </div>
 
     <template #footer>
-      <el-button size="small" :disabled="importing" @click="onVisible(false)">取消</el-button>
+      <el-button size="small" :icon="actionIcons ? Close : undefined" :disabled="importing" @click="onVisible(false)">取消</el-button>
       <el-button
-        size="small" type="primary" :loading="importing" :disabled="!pendingFile"
+        size="small" type="primary" :icon="actionIcons ? Upload : undefined" :loading="importing" :disabled="!pendingFile"
         @click="onImport"
       >开始导入</el-button>
     </template>
@@ -59,11 +59,12 @@
 <script setup lang="ts">
 import { ref } from 'vue';
 import { ElMessage, ElMessageBox, type UploadFile } from 'element-plus';
-import { Download, UploadFilled } from '@element-plus/icons-vue';
+import { Close, Download, Upload, UploadFilled } from '@element-plus/icons-vue';
 
 const props = defineProps<{
   modelValue: boolean;
   title: string;
+  actionIcons?: boolean;
   /** 顶部提示条文案（各模块讲清自己的导入语义，如「会重复建档」） */
   tip: string;
   /** 二次确认的正文；`{n}` 会被替换成文件名 */

@@ -4,8 +4,39 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
 <title>海宝五金订单跟踪系统 操作手册</title>
+<script>
+  if (new URLSearchParams(window.location.search).get('embed') === 'stocktake') {
+    document.documentElement.classList.add('stocktake-embed');
+  }
+  // 手册是独立文档。弹窗取所在系统页面的实际主色，新标签页取系统保存的主题偏好。
+  const themeKey = 'hb-oms-theme-color';
+  function syncHeadingColor() {
+    let color;
+    try {
+      if (window.parent !== window) {
+        color = getComputedStyle(window.parent.document.documentElement).getPropertyValue('--el-color-primary').trim();
+      }
+    } catch { /* 跨域嵌入时使用本页偏好。 */ }
+    if (!color) {
+      try { color = localStorage.getItem(themeKey) ?? localStorage.getItem('hb-mes-theme-color'); }
+      catch { /* 本地存储不可用时采用默认主题色。 */ }
+    }
+    const style = document.documentElement.style;
+    if (/^#(?:[\da-f]{3}|[\da-f]{6})$/i.test(color?.trim())) {
+      style.setProperty('--manual-heading-color', color.trim());
+    } else {
+      style.removeProperty('--manual-heading-color');
+    }
+  }
+  syncHeadingColor();
+  window.addEventListener('pageshow', syncHeadingColor);
+  window.addEventListener('storage', event => {
+    if (event.key === themeKey || event.key === null) syncHeadingColor();
+  });
+</script>
 <style>
   :root {
+    --manual-heading-color: #13a67d;
     --primary: #2563eb;
     --primary-light: #dbeafe;
     --text: #1f2937;
@@ -63,9 +94,14 @@
   }
   .section__title {
     font-size: 18px; font-weight: 600; margin: 28px 0 12px;
-    padding-left: 10px; border-left: 4px solid var(--primary); scroll-margin-top: 72px;
+    padding-left: 10px; border-left: 4px solid var(--manual-heading-color); scroll-margin-top: 72px;
   }
   .subsection__title { font-size: 15.5px; font-weight: 600; margin: 20px 0 10px; }
+  .chapter > h3, .chapter h4, .stocktake-guide__faq dt, #ch10 > p > strong:first-child {
+    border-inline-start: 4px solid var(--manual-heading-color);
+    padding-inline-start: 8px;
+  }
+  #ch10 > p > strong:first-child { display: inline-block; max-inline-size: 100%; }
   p { margin-bottom: 12px; }
   ul, ol { margin: 0 0 12px 22px; }
   li { margin-bottom: 6px; }
@@ -94,6 +130,154 @@
   .flow__node { padding: 4px 12px; background: var(--primary-light); color: var(--primary); border-radius: 4px; font-size: 13px; font-weight: 600; }
   .flow__node--opt { background: #f3f4f6; color: var(--text-light); border: 1px dashed var(--border); }
   .flow__arrow { color: var(--text-light); font-size: 14px; }
+  .stocktake-guide__links {
+    display: flex; flex-wrap: wrap; gap: 6px 18px; padding: 10px 14px;
+    margin: 12px 0 22px; background: var(--bg); border: 1px solid var(--border); border-radius: 6px;
+  }
+  .stocktake-guide__links a { color: var(--primary); text-underline-offset: 3px; }
+  #stocktake-guide [id] { scroll-margin-top: 72px; }
+  #stocktake-guide h4 { margin: 16px 0 6px; }
+  .stocktake-guide__policies th[scope="row"] { font-weight: 600; }
+  .stocktake-guide__faq dt { font-weight: 600; }
+  .stocktake-guide__faq dd { margin: 2px 0 12px; }
+  .stocktake-guide__policy-wrap { overflow-x: auto; }
+  .stocktake-embed {
+    --stocktake-accent: #0f766e;
+    --stocktake-accent-bg: #e8f5f2;
+    --stocktake-anchor-offset: 14px;
+    scroll-behavior: auto;
+  }
+  .stocktake-embed .topbar, .stocktake-embed .sidebar,
+  .stocktake-embed .content > :not(#ch4), .stocktake-embed #ch4 > :not(#stocktake-guide) { display: none; }
+  .stocktake-embed body { font-size: 13px; line-height: 1.65; }
+  .stocktake-embed .layout { display: block; padding-top: 0; }
+  .stocktake-embed .content { margin: 0 auto; max-width: 920px; padding: 14px 16px 20px; }
+  .stocktake-embed #ch4 { margin-bottom: 0; }
+  .stocktake-embed #stocktake-guide {
+    display: grid;
+    grid-template-columns: minmax(128px, 150px) minmax(0, 1fr);
+    gap: 12px 16px;
+    align-items: start;
+  }
+  .stocktake-embed #stocktake-guide [id] { scroll-margin-top: var(--stocktake-anchor-offset); }
+  .stocktake-embed .stocktake-guide__links {
+    grid-area: 1 / 1 / span 2;
+    position: sticky;
+    top: 14px;
+    display: grid;
+    gap: 2px;
+    margin: 0;
+    padding: 6px;
+    font-size: 12px;
+    z-index: 1;
+  }
+  .stocktake-embed .stocktake-guide__links a {
+    display: block;
+    padding: 5px 8px;
+    border-radius: 4px;
+    color: var(--text);
+    text-decoration: none;
+  }
+  .stocktake-embed .stocktake-guide__links a:hover { background: var(--bg-page); }
+  .stocktake-embed .stocktake-guide__links a[aria-current="location"] {
+    color: var(--stocktake-accent);
+    background: var(--stocktake-accent-bg);
+    font-weight: 600;
+  }
+  .stocktake-embed .stocktake-guide__links a:focus-visible {
+    outline: 2px solid var(--stocktake-accent);
+    outline-offset: -2px;
+  }
+  .stocktake-embed .stocktake-guide__intro,
+  .stocktake-embed .stocktake-guide__body { grid-column: 2; min-width: 0; }
+  .stocktake-embed .stocktake-guide__intro,
+  .stocktake-embed .stocktake-guide__topic {
+    padding: 12px 16px;
+    background: var(--bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+  }
+  .stocktake-embed .stocktake-guide__body { display: grid; gap: 12px; }
+  .stocktake-embed #ch4-8, .stocktake-embed #stocktake-guide h3 {
+    margin: 0 0 7px;
+    padding: 0;
+    border: 0;
+    font-size: 15px;
+    line-height: 1.45;
+  }
+  .stocktake-embed #stocktake-guide h4 { margin: 12px 0 5px; font-size: 13px; }
+  .stocktake-embed #stocktake-guide p,
+  .stocktake-embed #stocktake-guide ul,
+  .stocktake-embed #stocktake-guide ol { margin-bottom: 8px; }
+  .stocktake-embed #stocktake-guide li { margin-bottom: 5px; }
+  .stocktake-embed .stocktake-guide__topic > :last-child,
+  .stocktake-embed .stocktake-guide__faq > :last-child { margin-bottom: 0; }
+  .stocktake-embed .stocktake-guide__topic li::marker { color: var(--stocktake-accent); }
+  .stocktake-embed #stocktake-guide .stocktake-guide__example {
+    padding: 7px 10px;
+    border-left: 2px solid var(--stocktake-accent);
+    background: var(--stocktake-accent-bg);
+  }
+  .stocktake-embed #stocktake-guide code { font-size: 12px; overflow-wrap: anywhere; }
+  .stocktake-embed .stocktake-guide__policies { display: table; margin: 6px 0 8px; font-size: 12px; }
+  .stocktake-embed .stocktake-guide__policies th,
+  .stocktake-embed .stocktake-guide__policies td { padding: 6px 8px; }
+  .stocktake-embed .stocktake-guide__policies th[scope="row"] { width: 30%; }
+  @media (max-width: 620px) {
+    .stocktake-embed { --stocktake-anchor-offset: 64px; }
+    .stocktake-embed .content { padding: 10px; }
+    .stocktake-embed #stocktake-guide { display: block; }
+    .stocktake-embed .stocktake-guide__links {
+      display: flex;
+      flex-wrap: nowrap;
+      top: 0;
+      margin: 8px 0 10px;
+      overflow-x: auto;
+      scrollbar-width: thin;
+    }
+    .stocktake-embed .stocktake-guide__links a { flex: none; }
+    .stocktake-embed .stocktake-guide__intro,
+    .stocktake-embed .stocktake-guide__topic { padding: 10px 12px; }
+  }
+  #stocktake-guide .stocktake-guide__timeline {
+    margin: 12px 0 0;
+    padding: 0;
+    list-style: none;
+  }
+  #stocktake-guide .stocktake-guide__timeline > li {
+    position: relative;
+    min-height: 24px;
+    margin: 0;
+    padding: 0 0 12px 36px;
+  }
+  #stocktake-guide .stocktake-guide__timeline > li:last-child { padding-bottom: 0; }
+  .stocktake-guide__step-number {
+    position: absolute;
+    inset: 0 auto auto 0;
+    display: grid;
+    place-items: center;
+    width: 24px;
+    height: 24px;
+    border-radius: 50%;
+    background: var(--stocktake-accent-bg, var(--primary-light));
+    color: var(--stocktake-accent, var(--primary));
+    font-size: 12px;
+    font-weight: 600;
+  }
+  .stocktake-guide__timeline > li:not(:last-child)::after {
+    content: '';
+    position: absolute;
+    inset: 24px auto 0 11px;
+    width: 2px;
+    background: var(--border);
+  }
+  .stocktake-guide__timeline a {
+    display: inline-block;
+    color: var(--stocktake-accent, var(--primary));
+    font-weight: 600;
+    text-underline-offset: 3px;
+  }
+  #stocktake-guide .stocktake-guide__timeline p { margin: 2px 0 0; }
   @media (max-width: 768px) {
     .topbar__toggle { display: block; }
     .topbar__search { width: 140px; }
@@ -145,6 +329,8 @@
     <a class="toc-item toc-sub" data-key="呆滞品 呆滞 剩余 尾数 料厚 期初数 客户退货 生产领料 生产入库 出货 月份 月报 月度汇总 结存数 送货单 打印 套 支 流水 删除 批量导入 导出 模板 回滚" onclick="jump('ch4-5')">4.5 呆滞品管理</a>
     <a class="toc-item toc-sub" data-key="送货单 打印 发货 随货 客户模板 耐斯克 精工 通用 版式 PDF 导出 单价 托数 签名 收货人" onclick="jump('ch4-6')">4.6 打印送货单</a>
     <a class="toc-item toc-sub" data-key="入库单 打印 A4 打字纸 纵向 连续纸 A5 横向 仓库 收货 签字 审核 质检 制单 表面处理 产品代码 料厚 存放位置 入库日期 PDF 导出 车间 十行 空行" onclick="jump('ch4-7')">4.7 打印入库单</a>
+
+    <a class="toc-item toc-sub" data-key="库存盘点 日常盘点 停产盘点 全盘 抽盘 盘盈 盘亏 复盘 冻结 解冻 复工 补录 结案" onclick="jump('ch4-8')">4.8 库存盘点</a>
 
     <a class="toc-item" data-key="台账 订单跟踪 四个数 核心 产品汇总 统计分析 出入库汇总 进销存" onclick="jump('ch5')">第5章 订单跟踪台账（核心）</a>
     <a class="toc-item toc-sub" data-key="四个数 怎么读 订单数 完成数 库存数" onclick="jump('ch5-1')">5.1 四个数怎么读</a>
@@ -219,6 +405,7 @@
       <ol class="steps">
         <li>打开 <code>http://120.79.138.198/oms/admin/</code>，输入账号密码，拖动滑块完成验证。</li>
         <li>左侧是菜单栏，点顶部「☰」可收起，屏幕小的时候会自动收起。</li>
+        <li>顶栏的面包屑显示当前页面在菜单中的位置。点「首页」可返回首页。「统计分析」等菜单分组只显示名称，进入分组下的页面请使用左侧菜单。</li>
         <li>顶栏<strong>「通知公告」铃铛</strong>会显示红色未读数字，点开后可在「未读/待回复」与「历史通告」之间切换；右上角头像点开是用户面板：<strong>操作手册</strong>（就是本页）、<strong>新手引导</strong>（重看一遍引导）、<strong>个人中心</strong>（修改资料和密码）、<strong>关于系统</strong>（查看版本、运行状态与维护说明）、<strong>退出登录</strong>（退出只在这里，顶栏不再单独放退出按钮）。</li>
         <li>系统每次升级后，你第一次进入首页会弹出「系统已更新」，列出这次改了什么，内容会缓慢自动滚动（鼠标移上去暂停），点「我知道了」关掉后不再弹出，换电脑登录也不会重复弹。</li>
         <li>顶部有页签栏，常用页面会保留，来回切换不丢筛选条件。</li>
@@ -561,7 +748,7 @@
         <li>点「<strong>添加产品</strong>」选要入库的订单产品——入库的是<strong>装配好的整套滑轨</strong>，不按外轨/中轨/内轨分开入。默认日期范围开关关闭时选择器交期留空、加载全部候选；启用时交期取<strong>前后半年</strong>。弹窗一次加载当前范围内的完整候选记录并显示每个产品的<strong>可入库量</strong>；可随时改宽或清空交期，修改交期会重新加载。加载完成后切换其它条件会直接从本次记录中立即筛选，关闭后重新打开会刷新最新额度和库存。列表默认每页显示 50 行，可切换每页条数；翻页不重新请求，跨页勾选会保留。「分体出货」的行按行入，同样看可入库量。条件区把<strong>客户放在第一项</strong>，订单号、生产单号、产品名称、<strong>产品类型</strong>、表面处理、颜色都能组合筛选；客户、产品名称、产品类型、表面处理、颜色从当前可选记录中自动去重，并按「客户 → 产品名称 → 产品类型 → 表面处理 → 颜色」逐级联动。选择列表把产品身份明确拆成<strong>产品代码、产品名称、组类型</strong>；“组类型”会把订单底层为外发跟踪而拆开的部件组<strong>归并为一个产品形态</strong>：当前节数全部部件显示“整品”，外轨 + 中轨显示“外中轨”，单部件显示“外轨 / 中轨 / 内轨”。加入后的<strong>出入库明细</strong>也继续显示同一组类型，录入数量时不用返回弹窗核对。产品名称直接取订单录入值，不再拼接产品代码。产品类型选一个单值即可命中包含它的组合（例如选「自锁」也能找到「普通自锁」）；选择、更换或点 × 清空上级下拉项时，系统会自动清除其下级条件并立即筛选，避免旧条件继续限制列表。点「重置」恢复当前配置对应的交期初值。</li>
         <li>填入库数量（左右成对的卡口产品按左、右分行；单边产品只显示其订单边别）。</li>
         <li>保存 → 单据是<strong>草稿</strong>状态，此时还能改、能作废。</li>
-        <li>核对无误点<strong>「确认」</strong>。确认这一步才真正增加库存、并检查装配闸门。</li>
+        <li>点「确认」，填写实际入库时间后点「下一步」。在<strong>「确认生产入库」</strong>中核对时间并点「确定」，系统检查可入库量，通过后增加库存。</li>
       </ol>
       <div class="alert alert--tip">
         「选择订单产品」里的<strong>关键词</strong>是最后一项叠加条件，会在订单、产品、部件组、追溯码及相关中文字典名中一起搜索；它与前面的筛选条件同时生效，不再固定只查几个编号字段。生产入库与销售出库共用这套筛选方式。
@@ -610,11 +797,13 @@
       <div class="alert alert--tip">
         本次数量超过「发货欠数」时系统只会提醒你再核对，不会阻止确有需要的超发；但<strong>当前结存不足</strong>时，确认出库仍会被系统拒绝。左右成对的卡口产品分别扣减左、右库存，明确单边的产品只扣订单指定的一边；送货单按实际边别打印并在品名后标注「（左）/（右）」，单边数量按<strong>支</strong>显示，避免误折算成套。
       </div>
-      <p>同样的操作，业务类型选<strong>销售出库</strong>。确认时会检查库存，<strong>不够扣会直接拒绝</strong>。</p>
+      <p>在销售出库草稿上点「确认」，填写实际出库时间后点「下一步」。在<strong>「确认销售出库」</strong>中核对时间并点「确定」，系统检查库存，结存充足时扣减本次发货数量。</p>
+      <p>入库或出库时，如果这笔收发需要更正已有盘点结果，最后一步会显示<strong>「确认补单与盘点更正」</strong>。请逐行核对受影响的盘点单和更正数量后再点「确定」。</p>
       <p>出库确认后，台账的「发货欠数」立刻减少；如果这张订单<strong>所有产品</strong>的发货欠数都清零了，<strong>订单会自动完结</strong>（见 5.4）。</p>
       <p>发货时随货带的那张纸质<strong>送货单</strong>，就从这张出库单直接打印，见 <a href="javascript:void(0)" onclick="jump('ch4-6')">4.6</a>。</p>
       <p>回到成品出入库列表后，展开任一单据，其明细同样会显示<strong>部件组</strong>，便于继续核对外轨 / 中轨 / 内轨等产品构成。</p>
 
+      <p>停产盘点现场清点期间，成品入库和销售出库均可新建并保存草稿，已有草稿可按原权限编辑或作废。保存草稿不会改变库存。待「库存盘点」页面恢复收发和装配后，再核对实际收发时间并确认单据。红字冲销也在复工后办理。</p>
       <h3>导出出入库记录</h3>
       <p>
         工具栏的<strong>「导出记录」</strong>把当前筛选到的单据导成 Excel，
@@ -914,6 +1103,186 @@
         <li><strong>「导出PDF」</strong>：不弹对话框，按当前临时选择的纸型直接下载 PDF，适合转发或存档。</li>
         <li>签名栏从左到右是「制单」「质检」「审核」：「制单」自动填开这张入库单的人；<strong>「质检」「审核」留空</strong>，现场手签。</li>
       </ul>
+      <section id="stocktake-guide" aria-labelledby="ch4-8">
+        <header class="stocktake-guide__intro">
+          <h2 class="section__title" id="ch4-8">4.8 库存盘点</h2>
+          <p>从「物料管理 → 库存盘点」进入。可输入完整盘点单号或其中一段，再叠加台账、范围、状态、建单日期和关键词。日常盘点可按全盘、抽盘筛选；停产盘点的范围为停产全盘。</p>
+          <p>文字输入稍停后自动查询，选择或清空条件立即刷新，结果从第一页显示。切换页签会保留各自的条件，点「重置」可清空当前页签的筛选。</p>
+          <ul>
+            <li><strong><a href="#stocktake-start">日常盘点</a></strong>适合清点单个台账。可全盘，也可抽盘指定库存行。</li>
+            <li><strong><a href="#stocktake-shutdown">停产盘点</a></strong>适合周末或放假期间统一清点成品、部件和呆滞品。现场清点结束即可复工，随后可以补录和确认差额。</li>
+          </ul>
+          <h4>日常盘点流程</h4>
+          <ol class="stocktake-guide__timeline" role="list" aria-label="日常盘点流程">
+            <li>
+              <span class="stocktake-guide__step-number" aria-hidden="true">1</span>
+              <a href="#stocktake-start">新建盘点</a>
+              <p>选择台账和全盘或抽盘，创建草稿。</p>
+            </li>
+            <li>
+              <span class="stocktake-guide__step-number" aria-hidden="true">2</span>
+              <a href="#stocktake-begin">开始盘点</a>
+              <p>抽盘时先选定库存行。开始后，系统记录当时的账面库存。</p>
+            </li>
+            <li>
+              <span class="stocktake-guide__step-number" aria-hidden="true">3</span>
+              <a href="#stocktake-count">录入并提交初盘</a>
+              <p>按位置填写实盘数量和时间，保存并核齐后提交。</p>
+            </li>
+            <li>
+              <span class="stocktake-guide__step-number" aria-hidden="true">4</span>
+              <a href="#stocktake-review">复盘差异</a>
+              <p>重新清点有差异的库存行，填写核实后的差异原因。</p>
+            </li>
+            <li>
+              <span class="stocktake-guide__step-number" aria-hidden="true">5</span>
+              <a href="#stocktake-confirm">确认库存调整</a>
+              <p>预览并核对差额和处理去向，确认后由系统更新库存。</p>
+            </li>
+          </ol>
+        </header>
+        <nav class="stocktake-guide__links" aria-label="库存盘点手册目录">
+          <a href="#ch4-8">盘点流程</a>
+          <a href="#stocktake-start">日常盘点与抽盘</a>
+          <a href="#stocktake-shutdown">停产盘点</a>
+          <a href="#stocktake-count">初盘与 Excel</a>
+          <a href="#stocktake-review">复盘与库存调整</a>
+          <a href="#stocktake-found">账外成品</a>
+          <a href="#stocktake-posted">取消、冲销与补单</a>
+          <a href="#stocktake-policy">收发规则与权限</a>
+          <a href="#stocktake-faq">常见问题</a>
+        </nav>
+
+        <div class="stocktake-guide__body">
+          <section class="stocktake-guide__topic" aria-labelledby="stocktake-start">
+            <h3 class="subsection__title" id="stocktake-start">一、日常盘点与抽盘</h3>
+            <ol>
+              <li><strong>选台账。</strong>在「日常盘点」页签点「新建盘点」。成品库存核对生产单号、产品、边别和批次。部件台账核对部件、边别、规格、料厚等属性。呆滞品按档案批次和标明的「套」或「支」清点。</li>
+              <li><strong>选范围并创建草稿。</strong>「全盘」纳入所选台账中结存大于 0 的库存行。「抽盘」由你选定库存行，也可纳入需要核实的零结存行。点「创建草稿」后，系统记录建单时间。</li>
+              <li id="stocktake-begin"><strong>开始盘点。</strong>在盘点单详情点「开始盘点」。抽盘时先在弹窗勾选库存行，再点「开始盘点」。从这一步起，系统记录账面库存和「账面库存截止时间」，并按单据顶部显示的「盘中收发」规则执行。</li>
+            </ol>
+            <h4>选择抽盘范围</h4>
+            <ul>
+              <li><strong>先筛选。</strong>产品、生产单号、客户、批次、边别、规格或部件属性可组合查询。关键词用空格、逗号等分隔，每个词可命中不同字段，结果须满足所有词和已填条件。客户按当前显示的名称或代码匹配，规格按毫米查询。</li>
+              <li><strong>核对零结存。</strong>勾选「全选」右侧的「只看结存数≠0的记录」会保留正结存和负结存。条件变化会从第一页自动查询。「重置」清空筛选并保留已选行。</li>
+              <li><strong>勾选或双击库存行。</strong>再次双击或取消勾选可移除该行。列表默认每页 10 条，可切换每页条数或跳页。翻页和筛选隐藏的已选行仍计入左下角的数量。</li>
+              <li><strong>核对全选范围。</strong>「全选」会选中当前查询的所有页。「取消全选」会清空本次抽盘的已选记录。核对已选数量后再开始盘点。</li>
+            </ul>
+          </section>
+
+          <section class="stocktake-guide__topic" aria-labelledby="stocktake-shutdown">
+            <h3 class="subsection__title" id="stocktake-shutdown">二、停产清点、复工与结案</h3>
+            <ol>
+              <li><strong>协调现场停产。</strong>通知相关人员暂停收发和装配。日常盘点中处于「初盘」或「差异处理」的单据，须先完成或取消。尚未开始的草稿可以保留。</li>
+              <li><strong>发起停产盘点。</strong>具备「停产盘点开始、复工与结案」权限的人员，在「停产盘点」页签点「开始停产盘点」，填写停产原因并确认。系统会立刻为成品库存、部件台账和呆滞品创建三张全盘单，按同一时间记录各台账结存大于 0 的库存行。</li>
+              <li><strong>留存现场记录。</strong>在批次区域点单号，分别进入成品、部件和呆滞品盘点单。有明细的台账点「下载现场盘点清单」，按台账打印并发给盘点人。每处都写上位置、数量和现场实盘时间，以便复工后补录。若某张单显示「0 / 0」，按<a href="#stocktake-empty-ledger">空台账的现场核对步骤</a>处理。</li>
+              <li><strong>现场结束即可复工。</strong>核对三个台账均已清点、原始记录已留存后，由具备停产盘点权限的人员点「恢复收发和装配」并确认。此时即可登记收发、库存调整和装配，批次显示「已复工，待结案」。</li>
+              <li><strong>补录和复盘。</strong>参照<a href="#stocktake-count">初盘</a>填写原始记录上的实盘时间。复工后重新到现场清点的，填写此次清点的实际时间和数量。系统按已登记的收发流水折算到原账面库存截止时间。同秒收发请注明先后；同一行在多个位置清点期间发生收发时，核对记录并重新清点，再进入<a href="#stocktake-review">差异处理</a>。</li>
+              <li><strong>确认库存调整并结案。</strong>逐单核对期间收发、补录单据和差额，再确认库存调整。三张单全部完成或取消后，点「盘点结案」。若三张单在复工前已处理完毕，可直接点「复工并结案」。</li>
+            </ol>
+            <p>例如账面 100 支，周日现场清点 90 支，周一复工后出库 20 支。随后确认盘亏 10 支，系统将当前结存从 80 支调至 70 支。复工待确认期间，库存页面会提示核对现场数量和复工后的收发流水。</p>
+            <p>现场清点期间可预先填写和保存成品入库、销售出库草稿。点「恢复收发和装配」后即可确认出入库单据、办理红字冲销。日常盘点可先建草稿，待本批次结案后开始。</p>
+          </section>
+
+          <section class="stocktake-guide__topic" aria-labelledby="stocktake-count">
+            <h3 class="subsection__title" id="stocktake-count">三、逐位置录入初盘</h3>
+            <h4>打印现场盘点清单</h4>
+            <p>开始盘点后，在盘点单详情点「下载现场盘点清单」，也可从列表的操作列或「更多」中下载。打开 Excel 按 A4 横向打印。初盘清单含本单所有明细，跨页会重复单号和表头，每页底部可签名。</p>
+            <p>现场核对产品、批次、规格和单位后，逐处手写位置、实盘数量与实盘时间，精确到秒。多处存放可另纸续记，标明盘点单号和明细序号。回到系统后，按完整明细列表的序号录入；批量回填时按纸上的「模板序号」找到导入模板中的「序号」。</p>
+            <ol>
+              <li><strong>找到库存行。</strong>核对产品和单位，点「初盘」打开「初盘数据录入」。货物集中在一处时，可保留「默认位置」或改为实际位置。点「保存计数」会保存填写的位置名称。</li>
+              <li><strong>填写数量和时间。</strong>实盘时间使用北京时间并精确到秒。确认没有实物时填 <strong>0</strong>，还未清点时数量留空。分处存放时点「添加位置」，各处分别填数。从开始清点第一处到点完最后一处，请暂停移动该批实物。</li>
+              <li><strong>保存并核对。</strong>点「保存计数」后，「已录实盘数」合计各处数量，「已录位置数」显示已保存的位置个数。实盘数显示「—」时还未录入，显示 0 时已确认数量为零。用行首箭头查看各位置，或点「记录」查历次录入。更正数量时保留原位置名并重新保存，系统按该位置最新一次计数汇总。</li>
+              <li><strong>提交初盘。</strong>如果显示「待重新取数」，可勾选「只看待重新取数」，由有权限的人员点对应行的「重新取数」，随后重新清点并保存。逐行核齐后，点「提交初盘」进入差异处理。从列表提交时，先核对提示中的单号。</li>
+            </ol>
+            <p class="stocktake-guide__example">例如「装一」有 60 支，「装二」有 32 支。分别录入并保存后，已录实盘数为 <strong>92 支</strong>，已录位置数为 <strong>2</strong>。</p>
+            <p>点「下载初盘记录」可复核计数。已盘库存按位置各占一行，显示实盘数量、实盘时间和操作人。未盘库存保留一行并标为「未盘」，数量留空。客户栏和规格单位跟随系统配置。</p>
+            <h4>用 Excel 回填</h4>
+            <ol>
+              <li><strong>下载当前单据的模板。</strong>初盘点「导入初盘」，复盘点「导入复盘」。在导入窗口点「下载导入模板」，在「实盘录入」工作表填写。保留首行列名和顺序，以及预填的序号、行版本、盘点单号、阶段标识、产品代码和单位。</li>
+              <li><strong>填写实际清点结果。</strong>填写位置、整数数量和实盘时间（例如 <code>2026-11-25 14:20:30</code>）。初盘有多处位置时，复制对应行并逐处填写。同一库存行的各位置名称须唯一。未盘时，数量和实盘时间都留空。</li>
+              <li><strong>上传并核对。</strong>按提示的 Excel 行号修正后重传。提示行版本有误时，重新下载当前单据的模板，再对照已保存计数填写。导入成功后查看明细中的位置数和实盘数。</li>
+            </ol>
+          </section>
+
+          <section class="stocktake-guide__topic" aria-labelledby="stocktake-review">
+            <h3 class="subsection__title" id="stocktake-review">四、复盘差异与确认库存调整</h3>
+            <p>差异处理阶段也可点「下载现场盘点清单」。清单只列需复盘的差异行，每个初盘位置单列一行，数量和时间留给复盘人现场填写。</p>
+            <ol>
+              <li>找到显示「待复盘」的库存行，点<strong>「复盘」</strong>，重新清点初盘的所有位置。启用了「要求异人复盘」时，由具备复盘权限且本轮未参与该行初盘的人录入，包括更正前曾录入任何位置的人员都须回避。</li>
+              <li>点<strong>「差异处理」</strong>填写核实后的原因。系统按实盘数减账面数算差额。账面 100 支、复盘 92 支时，差额为 −8 支，表示盘亏 8 支。看到「待重新取数」时，点「重新取数」并重新清点提示的行。</li>
+              <li id="stocktake-confirm">由有权限的人点<strong>「预览库存调整」</strong>，核对单位、差额和处理去向。按账面库存截止时间对账时，还要核对期间收发和补录单据，在预览窗口勾选确认项。</li>
+              <li>核对无误后点<strong>「确认库存调整」</strong>。系统按核实的差额和处理去向调整库存，盘点单状态变为「已完成」。无差额时库存结存保持原值。展开对应行可查看库存调整或冲销凭证。</li>
+            </ol>
+          </section>
+
+          <section class="stocktake-guide__topic" aria-labelledby="stocktake-found">
+            <h3 class="subsection__title" id="stocktake-found">五、发现账外成品</h3>
+            <p>在成品盘点的初盘阶段点<strong>「登记账外成品」</strong>，填写产品代码、名称及能确认的批次、边别、规格和来源线索，保存后回到列表清点该行。复盘后，由具备「确认库存调整」权限的人员在「差异处理」中选去向。</p>
+            <ul>
+              <li><strong>待归属</strong>适用于归属还未查清的货。可先确认该盘点单的库存调整，后续在「待归属成品」页面按产品、批次或来源盘点单查询原记录。</li>
+              <li><strong>纳入呆滞品</strong>会建新的呆滞品批次并登记盘盈。<strong>纳入无订单成品</strong>会保存来源及独立结存，可在「无订单成品库存」页面查看纳入数量、当前结存及建档时间。</li>
+              <li><strong>并入已核实的订单行</strong>时，先确认该库存行的实盘总数包含这批货，再选择该库存行，系统按订单库存行的差额调整库存。</li>
+            </ul>
+            <p>从库存盘点列表可直接进入这两个清单，点「来源」查看原盘点单。要把已有记录带入本次盘点，请在成品初盘单详情点「关联成品」，进入相应清单后点该行的「关联录入」，核对带出的资料后保存。</p>
+            <p>两个清单都可以按产品代码、产品名称、批次和来源盘点单筛选。「更多」可选来源线索、边别、规格（毫米）及库存调整日期。「无订单成品库存」还可按建档日期和结存筛选。独立的「关键词」支持多个词分别命中产品代码、产品名称、批次、来源盘点单、来源线索和差异原因。点「查询」后，仅显示命中全部关键词且满足已填字段条件的记录。</p>
+          </section>
+
+          <section class="stocktake-guide__topic" aria-labelledby="stocktake-posted">
+            <h3 class="subsection__title" id="stocktake-posted">六、删除盘点单、取消、冲销与迟到补单</h3>
+            <ul>
+              <li><strong>清理误建的盘点单。</strong>具备「建单、取消与删除盘点单」权限的创建人，可点「删除草稿」删除自己的空草稿。日常或停产盘点单已取消，且从未录入实盘数、没有库存调整或关联业务时，可在列表点「删除」，或在详情点「删除盘点单」。核对单号并确认后，单据和账面库存快照一起删除，库存结存保持原值。</li>
+              <li><strong>核对历史计数。</strong>实盘数量填过 0 也算已录入。「已盘 / 总行数」只统计当前轮次，即使当前显示 0，早先轮次录过计数的单据仍须保留。停产批次中已删除的取消单仍计入结案进度，复工和结案照常在批次区域办理。</li>
+              <li><strong>确认库存调整前结束任务</strong>可点「取消盘点」。采用冻结模式的日常盘点，在取消或确认库存调整后释放该单的盘点范围。停产盘点由批次负责人确认<a href="#stocktake-shutdown">恢复收发和装配</a>。关闭窗口会保留盘点单及已保存的计数。</li>
+              <li><strong>库存调整确认后发现盘点录错</strong>时，在原单对应行点「冲销」，或勾选多行后点「冲销选中行」，填写原因并核对生成的凭证。</li>
+              <li><strong>库存调整确认后发现漏录实际收发</strong>时，回到对应的日常收发入口补录，填写真实发生时间。系统提示影响已完成的盘点时，先核对列出的盘点单和净差，再确认。比如盘亏的 8 支已查明是漏发，补录 8 支出库时，系统可同时记入 +8 支盘点更正，当前结存只扣这 8 支一次。</li>
+            </ul>
+          </section>
+
+          <section class="stocktake-guide__topic" aria-labelledby="stocktake-policy">
+            <h3 class="subsection__title" id="stocktake-policy">七、选择盘中收发规则及分工</h3>
+            <p>管理员在「系统管理 → 系统配置 → 盘点设置」选择日常盘点的收发模式与复盘规则。把鼠标悬停在收发选项右侧的问号上，可查看说明。开始盘点后，可在详情顶部核对该单的规则。停产盘点在现场清点期间统一冻结，复工后按原账面库存截止时间对账。复盘分工按发起时的系统设置执行。</p>
+            <div class="stocktake-guide__policy-wrap">
+              <table class="field-table stocktake-guide__policies">
+                <thead><tr><th scope="col">模式</th><th scope="col">现场如何操作</th></tr></thead>
+                <tbody>
+                  <tr><th scope="row">按盘点范围冻结</th><td>盘点范围内暂停库存增减，范围外照常收发。提示库存冻结时，按提示的单号找到盘点单，协调确认库存调整或取消盘点。</td></tr>
+                  <tr><th scope="row">允许收发，变动行重盘</th><td>照常登记收发。若某行记录账面库存后有变动，点「重新取数」再点数。两笔收发相抵也会要求重盘。</td></tr>
+                  <tr><th scope="row">允许收发，按账面库存截止时间对账</th><td>如实登记实物收发时间与实盘时间，系统将实盘数量折回该时间核算。同秒发生收发和点数且已核实先后时，选择「实盘在收发前」或「实盘在收发后」。先后无法核实或点数期间移动了该批实物时，重新清点该批。</td></tr>
+                </tbody>
+              </table>
+            </div>
+            <p>建单、初盘、复盘、确认库存调整、冲销和导出分别授权。先确认负责每一步的同事具备相应权限。</p>
+          </section>
+
+          <section class="stocktake-guide__topic" aria-labelledby="stocktake-faq">
+            <h3 class="subsection__title" id="stocktake-faq">八、遇到提示怎么办</h3>
+            <dl class="stocktake-guide__faq">
+              <dt>按钮变灰或看不到库存盘点入口</dt>
+              <dd>先看单据状态是否到了对应阶段。需要授权时，请管理员在「角色管理」分配相应权限，再刷新页面。</dd>
+              <dt id="stocktake-empty-ledger">停产盘点有一张单显示「已盘 / 总行数」为 0 / 0，怎么处理？</dt>
+              <dd>
+                <p>停产全盘只纳入开始盘点时账面结存大于 0 的库存行。「0 / 0」表示这张盘点单没有待盘明细。请先到该台账对应的存放处核对实物。</p>
+                <ul>
+                  <li><strong>现场确认无实物。</strong>无需新增明细或填写 0。点「提交初盘」，再由有权限的人员点「预览库存调整」→「确认库存调整」。空单会标为「已完成」，库存数量保持原值。</li>
+                  <li><strong>现场发现实物。</strong>先保留盘点单，记下品名或代码、规格、存放位置、实盘数量和实盘时间。若发现成品，可在成品盘点单的初盘阶段点「登记账外成品」。若发现部件，请交给部件台账负责人核对出入库记录，查清差异后再完成盘点。</li>
+                </ul>
+                <p>已到现场核实为空，建议保留「已完成」记录。只有决定取消本次台账盘点时才点「取消盘点」。「已完成」和「已取消」都计入停产批次的结案条件。</p>
+              </dd>
+              <dt>一张停产盘点单已经取消，为什么还在冻结</dt>
+              <dd>冻结由停产批次统一管理。三个台账现场清点完成并留存记录后，在「停产盘点」页签点「恢复收发和装配」。三张单全部完成或取消后可结案。</dd>
+              <dt>提交初盘前还有「未盘」行</dt>
+              <dd>对照顶部「已盘 / 总行数」，找到未完成的库存行。清点后输入数量并保存。确认无实物的行，也要保存一条数量为 0 的记录。</dd>
+              <dt>Excel 提示表头不符</dt>
+              <dd>在当前盘点单的导入窗口重新下载模板，保留首行列名和顺序，再把实际位置、数量和时间填入新模板。</dd>
+              <dt>预览提示还有未盘、未复盘或缺少原因</dt>
+              <dd>按提示的库存行返回处理。确认为零时要填写 0。差异行要复盘全部位置并补齐原因。账外成品还要选定去向。</dd>
+              <dt>预览后库存发生了变化</dt>
+              <dd>关闭预览，查看该行的最新状态和期间变动。按提示重新取数或复盘，再重新预览库存调整。</dd>
+            </dl>
+          </section>
+        </div>
+      </section>
     </section>
 
     <!-- ============ 第5章 ============ -->
@@ -1667,6 +2036,46 @@
 </div>
 
 <script>
+  const embeddedStocktake = document.documentElement.classList.contains('stocktake-embed');
+  if (embeddedStocktake) {
+    const directory = document.querySelector('.stocktake-guide__links');
+    const links = Array.from(directory.querySelectorAll('a'));
+    const headings = links.map(function (link) { return document.getElementById(link.hash.slice(1)); });
+    let currentLink;
+
+    function updateStocktakeDirectory() {
+      const marker = parseFloat(getComputedStyle(headings[0]).scrollMarginTop) + 12;
+      const scroller = document.scrollingElement;
+      let nextLink = links[0];
+      headings.forEach(function (heading, index) {
+        if (heading.getBoundingClientRect().top <= marker) nextLink = links[index];
+      });
+      if (scroller.scrollTop > 0 && scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight <= 2) {
+        nextLink = links[links.length - 1];
+      }
+      if (nextLink === currentLink) return;
+      if (currentLink) currentLink.removeAttribute('aria-current');
+      currentLink = nextLink;
+      currentLink.setAttribute('aria-current', 'location');
+
+      const selectedRect = currentLink.getBoundingClientRect();
+      const directoryRect = directory.getBoundingClientRect();
+      if (selectedRect.right > directoryRect.right) directory.scrollLeft += selectedRect.right - directoryRect.right;
+      else if (selectedRect.left < directoryRect.left) directory.scrollLeft -= directoryRect.left - selectedRect.left;
+    }
+
+    updateStocktakeDirectory();
+    window.addEventListener('load', updateStocktakeDirectory);
+    window.addEventListener('scroll', updateStocktakeDirectory, { passive: true });
+    window.addEventListener('resize', updateStocktakeDirectory);
+
+    if (window.parent !== window) {
+      document.addEventListener('keydown', function (event) {
+        if (event.key === 'Escape') window.parent.postMessage('hb-oms:close-stocktake-guide', window.location.origin);
+      });
+    }
+  }
+
   function jump(id) {
     const el = document.getElementById(id);
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'start' });
@@ -1686,6 +2095,7 @@
 
   // 滚动高亮当前章节
   (function () {
+    if (embeddedStocktake) return;
     const items = document.querySelectorAll('.toc-item, .toc-sub');
     const anchors = document.querySelectorAll('.chapter, .section__title');
     window.addEventListener('scroll', function () {

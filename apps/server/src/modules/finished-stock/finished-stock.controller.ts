@@ -19,6 +19,7 @@ import { Request, Response } from 'express';
 import { FinishedStockService } from './finished-stock.service';
 import { PdfService } from '../../common/services/pdf.service';
 import {
+  ConfirmFinishedDocDto,
   CreateFinishedDocDto,
   QueryBalanceDto,
   QueryFinishedDocDto,
@@ -57,6 +58,12 @@ export class FinishedStockController {
   @RequirePermissions('finished-stock')
   async list(@Query() query: QueryFinishedDocDto, @CurrentUser() user: CurrentUserPayload) {
     return this.service.findList(query, user);
+  }
+
+  @Get('shutdown-status')
+  @RequireAnyPermissions('finished-stock', 'finished-stock:create', 'finished-stock:update')
+  shutdownStatus() {
+    return this.service.shutdownStatus();
   }
 
   /**
@@ -173,11 +180,17 @@ export class FinishedStockController {
   }
 
   /** 确认：入库校验装配闸门、出库校验结存，同事务驱动余额 */
+  @Post(':id/confirm-preview')
+  @RequirePermissions('finished-stock:confirm')
+  async confirmPreview(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: CurrentUserPayload, @Body() dto: ConfirmFinishedDocDto) {
+    return this.service.confirmPreview(id, user, dto);
+  }
+
   @Post(':id/confirm')
   @RequirePermissions('finished-stock:confirm')
   @OperationLog('成品出入库', '确认单据')
-  async confirm(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: CurrentUserPayload) {
-    return this.service.confirm(id, user);
+  async confirm(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: CurrentUserPayload, @Body() dto: ConfirmFinishedDocDto) {
+    return this.service.confirm(id, user, dto);
   }
 
   @Post(':id/cancel')
@@ -295,6 +308,12 @@ export class FinishedStockController {
   }
 
   /** 红字冲销：生成方向相反的 FGR 单并自动确认，原单不变 */
+  @Post(':id/reverse-preview')
+  @RequirePermissions('finished-stock:reverse')
+  previewReverse(@Param('id', ParseIntPipe) id: number, @Body() dto: ReverseFinishedDocDto) {
+    return this.service.previewReverse(id, dto);
+  }
+
   @Post(':id/reverse')
   @RequirePermissions('finished-stock:reverse')
   @OperationLog('成品出入库', '红字冲销')

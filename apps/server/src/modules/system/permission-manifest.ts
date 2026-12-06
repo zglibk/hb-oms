@@ -142,6 +142,15 @@ export const PERMISSIONS: PermSeed[] = [
   { perm_code: 'part-stock:import', perm_name: '批量导入调整', perm_type: 2, parent_code: 'part-stock', sort: 2 },
   { perm_code: 'part-stock:export', perm_name: '导出部件台账', perm_type: 2, parent_code: 'part-stock', sort: 3 },
 
+  { perm_code: 'stocktake', perm_name: '库存盘点', perm_type: 1, parent_code: 'material-mgmt', menu_path: '/stocktake', component: 'stocktake/index', icon: 'DocumentChecked', sort: 6 },
+  { perm_code: 'stocktake:manage', perm_name: '建单、取消与删除盘点单', perm_type: 2, parent_code: 'stocktake', sort: 1 },
+  { perm_code: 'stocktake:shutdown', perm_name: '停产盘点开始、复工与结案', perm_type: 2, parent_code: 'stocktake', sort: 8 },
+  { perm_code: 'stocktake:count', perm_name: '录入初盘', perm_type: 2, parent_code: 'stocktake', sort: 2 },
+  { perm_code: 'stocktake:recount', perm_name: '录入复盘', perm_type: 2, parent_code: 'stocktake', sort: 3 },
+  { perm_code: 'stocktake:post', perm_name: '确认库存调整', perm_type: 2, parent_code: 'stocktake', sort: 4 },
+  { perm_code: 'stocktake:reverse', perm_name: '冲销盘点', perm_type: 2, parent_code: 'stocktake', sort: 5 },
+  { perm_code: 'stocktake:export', perm_name: '导出盘点', perm_type: 2, parent_code: 'stocktake', sort: 6 },
+
   { perm_code: 'opening', perm_name: '期初录入', perm_type: 1, parent_code: 'material-mgmt', menu_path: '/opening', component: 'opening/index', icon: 'Upload', sort: 5 },
   { perm_code: 'opening:finished', perm_name: '成品期初录入', perm_type: 2, parent_code: 'opening', sort: 1 },
   { perm_code: 'opening:part', perm_name: '部件期初录入', perm_type: 2, parent_code: 'opening', sort: 2 },

@@ -33,6 +33,7 @@
     </el-card>
 
     <el-card shadow="never">
+      <el-alert v-if="notice" :title="notice" type="warning" show-icon :closable="false" class="freeze-notice" />
       <div class="toolbar">
         <el-button size="small" v-permission="'finished-stock:create'" type="primary" :icon="Download" @click="openCreate('inbound')">
           成品入库
@@ -181,7 +182,7 @@
               <el-button
                 v-if="row.status === FINISHED_DOC_STATUS_VALUE.DRAFT"
                 size="small" v-permission.disable="'finished-stock:confirm'" link type="success" :icon="CircleCheck"
-                :disabled="actingId !== null || row.canModify === false" :title="row.canModify === false ? NOT_OWNER_TIP : undefined"
+                :disabled="blocked || actingId !== null || row.canModify === false" :title="row.canModify === false ? NOT_OWNER_TIP : undefined"
                 :loading="actingId === row.id" @click="onConfirm(row)"
               >确认</el-button>
               <el-button
@@ -193,7 +194,7 @@
               <el-button
                 v-if="canReverse(row)"
                 size="small" v-permission.disable="'finished-stock:reverse'" link type="warning" :icon="RefreshLeft"
-                :disabled="actingId !== null"
+                :disabled="blocked || actingId !== null"
                 :loading="actingId === row.id" @click="onReverse(row)"
               >红字冲销</el-button>
               <!-- 送货单：只有销售出库单才是对客户的发货动作（入库/期初/红字都不是），
@@ -231,8 +232,10 @@ import {
   getFinishedDocList,
   downloadFinishedDocExport,
   confirmFinishedDoc,
+  previewFinishedConfirmation,
   cancelFinishedDoc,
   reverseFinishedDoc,
+  previewFinishedReversal,
   type FinishedDocRow,
   type FinishedDocExportMode,
   type FinishSyncResult,
@@ -258,8 +261,11 @@ import { loadDict } from '@/composables/useDict';
 import { useDebouncedSearch } from '@/composables/useDebouncedSearch';
 import { useFeatureFlags } from '@/composables/useFeatureFlags';
 import { useExcelExport } from '@/composables/useExcelExport';
-import { businessToday } from '@/utils/date';
+import { businessToday, formatDateTime } from '@/utils/date';
 import { newCreateRequestId } from '@/utils/idempotency';
+import { useFinishedStockFreeze } from './useFinishedStockFreeze';
+
+const { blocked, notice, check } = useFinishedStockFreeze();
 
 function groupTypeText(row: { groupTypes: string[]; railSection: string | null }): string {
   return productGroupTypeLabel(row.groupTypes, row.railSection) || '—';
@@ -390,21 +396,44 @@ function openInboundNote(row: FinishedDocRow) {
 
 /** 已确认且非红字单才可冲销（红字单不可再冲销，§7.1） */
 function canReverse(row: FinishedDocRow): boolean {
-  return row.status === FINISHED_DOC_STATUS_VALUE.CONFIRMED && row.bizType !== FINISHED_BIZ_TYPE.REVERSAL;
+  return row.status === FINISHED_DOC_STATUS_VALUE.CONFIRMED
+    && row.bizType !== FINISHED_BIZ_TYPE.REVERSAL
+    && row.bizType !== FINISHED_BIZ_TYPE.STOCKTAKE_GAIN && row.bizType !== FINISHED_BIZ_TYPE.STOCKTAKE_LOSS;
 }
 
 async function onConfirm(row: FinishedDocRow) {
   if (actingId.value !== null) return;
   actingId.value = row.id;
   try {
-    await ElMessageBox.confirm(
-      row.direction === STOCK_DIRECTION_VALUE.IN
-        ? `确认入库单「${row.docNo}」？入库量将校验装配闸门，确认后不可修改，只能红字冲销。`
-        : `确认出库单「${row.docNo}」？将扣减库存结存，确认后不可修改，只能红字冲销。`,
-      '确认单据',
-      { type: 'warning' },
-    );
-    const res = await confirmFinishedDoc(row.id);
+    if (!await check()) return;
+    let occurredAt: string;
+    try {
+      const time = formatDateTime(new Date()).slice(11);
+      const answer = await ElMessageBox.prompt(
+        '请输入实物收发的北京时间，精确到秒。',
+        `确认单据「${row.docNo}」`,
+        {
+          inputValue: `${row.docDate} ${row.docDate === businessToday() ? time : ''}`,
+          inputPattern: /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/,
+          inputErrorMessage: '时间格式为 YYYY-MM-DD HH:mm:ss',
+          confirmButtonText: '下一步',
+        },
+      );
+      occurredAt = answer.value;
+    } catch { return; }
+    const payload = { occurredAt, requestId: newCreateRequestId() };
+    const late = await previewFinishedConfirmation(row.id, payload);
+    const bizLabel = labelOf(FINISHED_BIZ_TYPE_OPTIONS, row.bizType);
+    try {
+      await ElMessageBox.confirm(
+        late.rows.length
+          ? late.rows.map((item) => `${item.docNo} 第 ${item.lineId} 行，盘点净更正 ${item.delta} 支`).join('\n')
+          : `确认按 ${occurredAt} 登记这笔${bizLabel}？`,
+        late.rows.length ? '确认补单与盘点更正' : `确认${bizLabel}`,
+        { type: 'warning', customClass: 'stocktake-late-confirm' },
+      );
+    } catch { return; }
+    const res = await confirmFinishedDoc(row.id, { ...payload, lateVersion: late.version });
     ElMessage.success('已确认');
     notifyOrderSync(res);
     load();
@@ -445,6 +474,7 @@ async function onReverse(row: FinishedDocRow) {
   if (actingId.value !== null) return;
   actingId.value = row.id;
   try {
+    if (!await check()) return;
     const { value } = await ElMessageBox.prompt(
       `将为「${row.docNo}」生成方向相反的红字冲销单并立即生效，原单保持不变。请填写冲销原因。`,
       '红字冲销',
@@ -456,11 +486,15 @@ async function onReverse(row: FinishedDocRow) {
     );
     const createRequestId = reverseRequestIds.get(row.id) ?? newCreateRequestId();
     reverseRequestIds.set(row.id, createRequestId);
-    const res = await reverseFinishedDoc(row.id, {
-      createRequestId,
-      docDate: businessToday(),
-      reason: String(value).trim(),
-    });
+    const payload = { createRequestId, docDate: businessToday(), reason: String(value).trim() };
+    const late = await previewFinishedReversal(row.id, payload);
+    if (late.rows.length) {
+      try {
+        await ElMessageBox.confirm(late.rows.map((item) => `${item.docNo} 第 ${item.lineId} 行，盘点净更正 ${item.delta} 支`).join('\n'),
+          '确认冲销与盘点更正', { type: 'warning' });
+      } catch { return; }
+    }
+    const res = await reverseFinishedDoc(row.id, { ...payload, lateVersion: late.version });
     reverseRequestIds.delete(row.id);
     ElMessage.success(`已生成红字单 ${res.docNo}`);
     notifyOrderSync(res);
@@ -490,6 +524,7 @@ export default { name: 'FinishedStockList' };
 </script>
 
 <style scoped lang="scss">
+.freeze-notice { --el-alert-title-font-size: 12px; margin-bottom: var(--hb-space-md); }
 .toolbar {
   display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap;
   .tip { margin-left: auto; font-size: 12px; color: var(--el-text-color-secondary); }

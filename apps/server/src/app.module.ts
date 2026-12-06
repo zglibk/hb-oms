@@ -1,3 +1,4 @@
+import { StocktakeModule } from './modules/stocktake/stocktake.module';
 import { Module } from '@nestjs/common';
 import { ConfigModule, ConfigService } from '@nestjs/config';
 import { TypeOrmModule } from '@nestjs/typeorm';
@@ -78,6 +79,7 @@ import { AnnouncementModule } from './modules/announcement/announcement.module';
     OutsourceModule,
     AssemblyModule,
     FinishedStockModule,
+    StocktakeModule,
     PartStockModule,
     DullStockModule,
     OpeningModule,

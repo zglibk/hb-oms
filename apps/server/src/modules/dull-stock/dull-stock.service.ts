@@ -1,3 +1,6 @@
+import { StocktakeLateService, type LateCorrection } from '../../common/services/stocktake-late.service';
+import { IdempotencyService } from '../../common/services/idempotency.service';
+import { batchInventoryKey, InventoryEventsService, inventorySecond, SQL_TIME_FORMAT } from '../../common/services/inventory-events.service';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, Repository } from 'typeorm';
@@ -55,6 +58,7 @@ function unitLabel(unit: string): string {
 type DullStockListRow = DullStock & {
   periodInboundQty: number;
   periodOutboundQty: number;
+  periodAdjustmentQty: number;
   periodOpeningQty: number;
   periodClosingQty: number;
   periodCustomerReturnQty: number;
@@ -88,6 +92,9 @@ export class DullStockService {
     @InjectRepository(DullStock) private readonly repo: Repository<DullStock>,
     @InjectRepository(DullStockFlow) private readonly flowRepo: Repository<DullStockFlow>,
     private readonly dataSource: DataSource,
+    private readonly inventory: InventoryEventsService,
+    private readonly late: StocktakeLateService,
+    private readonly idempotency: IdempotencyService,
     private readonly customerDisplay: CustomerDisplayService,
   ) {}
 
@@ -162,6 +169,7 @@ export class DullStockService {
         (s, r) => s + toPieces(r.periodInboundQty || 0, r.unit),
         0,
       ),
+      periodAdjustmentPcs: all.list.reduce((sum, row) => sum + toPieces(row.periodAdjustmentQty, row.unit), 0),
       periodOutboundPcs: all.list.reduce(
         (s, r) => s + toPieces(r.periodOutboundQty || 0, r.unit),
         0,
@@ -214,12 +222,16 @@ export class DullStockService {
         'beforeDelta',
       )
       .addSelect(
-        'SUM(CASE WHEN f.flowDate >= :flowDateFrom AND f.flowDate <= :flowDateTo AND f.direction = :inDirection THEN f.quantity ELSE 0 END)',
+        'SUM(CASE WHEN f.flowDate >= :flowDateFrom AND f.flowDate <= :flowDateTo AND f.direction = :inDirection AND f.flowType NOT IN (:...adjustmentTypes) THEN f.quantity ELSE 0 END)',
         'periodInboundQty',
       )
       .addSelect(
-        'SUM(CASE WHEN f.flowDate >= :flowDateFrom AND f.flowDate <= :flowDateTo AND f.direction = :outDirection THEN f.quantity ELSE 0 END)',
+        'SUM(CASE WHEN f.flowDate >= :flowDateFrom AND f.flowDate <= :flowDateTo AND f.direction = :outDirection AND f.flowType NOT IN (:...adjustmentTypes) THEN f.quantity ELSE 0 END)',
         'periodOutboundQty',
+      )
+      .addSelect(
+        'SUM(CASE WHEN f.flowDate BETWEEN :flowDateFrom AND :flowDateTo AND f.flowType IN (:...adjustmentTypes) THEN f.direction * f.quantity ELSE 0 END)',
+        'periodAdjustmentQty',
       )
       .addSelect(
         'SUM(CASE WHEN f.flowDate >= :flowDateFrom AND f.flowDate <= :flowDateTo AND f.flowType = :customerReturn THEN f.quantity ELSE 0 END)',
@@ -257,6 +269,7 @@ export class DullStockService {
       .setParameters({
         flowDateFrom: effectiveRange.from,
         flowDateTo: effectiveRange.to,
+        adjustmentTypes: [DULL_STOCK_FLOW_TYPE.STOCKTAKE_GAIN, DULL_STOCK_FLOW_TYPE.STOCKTAKE_LOSS],
         inDirection: STOCK_DIRECTION.IN,
         outDirection: STOCK_DIRECTION.OUT,
         customerReturn: DULL_STOCK_FLOW_TYPE.CUSTOMER_RETURN,
@@ -271,6 +284,7 @@ export class DullStockService {
       const period = byId.get(row.id);
       const periodInboundQty = Number(period?.periodInboundQty || 0);
       const periodOutboundQty = Number(period?.periodOutboundQty || 0);
+      const periodAdjustmentQty = Number(period?.periodAdjustmentQty || 0);
       const periodOpeningQty = dateRange
         ? (row.openingQty || 0) + Number(period?.beforeDelta || 0)
         : row.openingQty || 0;
@@ -278,7 +292,8 @@ export class DullStockService {
         periodOpeningQty,
         periodInboundQty,
         periodOutboundQty,
-        periodClosingQty: periodOpeningQty + periodInboundQty - periodOutboundQty,
+        periodAdjustmentQty,
+        periodClosingQty: periodOpeningQty + periodInboundQty - periodOutboundQty + periodAdjustmentQty,
         periodCustomerReturnQty: Number(period?.periodCustomerReturnQty || 0),
         periodCustomerReturnDates: period?.periodCustomerReturnDates || '',
         periodProductionIssueQty: Number(period?.periodProductionIssueQty || 0),
@@ -415,6 +430,8 @@ export class DullStockService {
   async create(dto: CreateDullStockDto, user: CurrentUserPayload) {
     const attrs = this.normalizeAttrs(dto);
     return this.dataSource.transaction(async (mgr) => {
+      await this.inventory.lock(mgr, ['dull']);
+      await this.inventory.assertWritable(mgr, 'dull', []);
       const repo = mgr.getRepository(DullStock);
       const customer = await this.customerDisplay.customerSnapshot(mgr, dto);
       const row = await repo.save(repo.create({
@@ -430,6 +447,12 @@ export class DullStockService {
         balanceQty: dto.openingQty,
         ...auditOnCreate(user),
       }));
+      if (dto.openingQty) {
+        await this.inventory.append(mgr, {
+          ledger: 'dull', stockKey: batchInventoryKey(row.id), sourceRef: `opening:${row.id}`,
+          unit: row.unit, bookDelta: dto.openingQty, physicalDelta: 0,
+        });
+      }
       return { id: row.id, balanceQty: row.balanceQty };
     });
   }
@@ -440,18 +463,23 @@ export class DullStockService {
    */
   async update(id: number, dto: UpdateDullStockDto, user: CurrentUserPayload) {
     return this.dataSource.transaction(async (mgr) => {
+      await this.inventory.lock(mgr, ['dull']);
+      const stockKey = batchInventoryKey(id);
+      await this.inventory.assertWritable(mgr, 'dull', [stockKey]);
       const row = await this.lockRow(mgr, id);
       const flowCount = await mgr.getRepository(DullStockFlow).count({ where: { dullId: id } });
 
       // 单位一改，历史流水记的数含义就变了（20 套 ≠ 20 支），故有流水后锁死
-      if (dto.unit !== row.unit && flowCount > 0) {
+      const [reference] = await mgr.query('SELECT id FROM t_stocktake_line WHERE stock_key = ? LIMIT 1', [stockKey]);
+      if (dto.unit !== row.unit && (flowCount > 0 || reference)) {
         throw new BadRequestException(
           `该呆滞品已有 ${flowCount} 笔库存变动流水，单位不能再改；` +
             `如需换单位请先删除流水，或另建一条呆滞品记录`,
         );
       }
 
-      const balanceQty = dto.openingQty + (row.inboundQty || 0) - (row.outboundQty || 0);
+      const openingDelta = dto.openingQty - row.openingQty;
+      const balanceQty = row.balanceQty + openingDelta;
       if (balanceQty < 0) {
         throw new BadRequestException(
           `期初数改为 ${dto.openingQty} 后结存为 ${balanceQty}（入库 ${row.inboundQty}、出库 ${row.outboundQty}），结存不能为负`,
@@ -469,6 +497,12 @@ export class DullStockService {
         balanceQty,
         ...auditOnUpdate(user),
       });
+      if (openingDelta) {
+        await this.inventory.append(mgr, {
+          ledger: 'dull', stockKey, sourceRef: `edit:${id}:${await this.inventory.now(mgr)}`,
+          unit: row.unit, bookDelta: openingDelta, physicalDelta: 0,
+        });
+      }
       return { id, balanceQty };
     });
   }
@@ -478,15 +512,28 @@ export class DullStockService {
    * 直接连流水一起删会让已发生的出入库凭空消失，账对不上还查不出所以然。
    */
   async remove(id: number) {
-    const row = await this.mustGet(id);
-    const flowCount = await this.flowRepo.count({ where: { dullId: id } });
+    return this.dataSource.transaction(async (mgr) => {
+    await this.inventory.lock(mgr, ['dull']);
+    const stockKey = batchInventoryKey(id);
+    await this.inventory.assertWritable(mgr, 'dull', [stockKey]);
+    const row = await this.lockRow(mgr, id);
+    const [reference] = await mgr.query('SELECT id FROM t_stocktake_line WHERE stock_key = ? LIMIT 1', [stockKey]);
+    if (reference) throw new BadRequestException('该档案已被库存盘点引用，无法删除');
+    const flowCount = await mgr.getRepository(DullStockFlow).count({ where: { dullId: id } });
     if (flowCount > 0) {
       throw new BadRequestException(
         `呆滞品「${row.itemNo}」已有 ${flowCount} 笔库存变动流水，不能删除；请先在展开行里删除这些流水`,
       );
     }
-    await this.repo.delete(id);
+    await mgr.getRepository(DullStock).delete(id);
+    if (row.balanceQty) {
+      await this.inventory.append(mgr, {
+        ledger: 'dull', stockKey, sourceRef: `delete:${id}`,
+        unit: row.unit, bookDelta: -row.balanceQty, physicalDelta: 0,
+      });
+    }
     return { id };
+    });
   }
 
   /* ==================== 导出 / 导入 ==================== */
@@ -529,6 +576,7 @@ export class DullStockService {
       { header: '生产入库日期' },
       { header: '出货数量' },
       { header: '出货日期' },
+      { header: '盘点净调整' },
       { header: query.flowDateFrom ? '月末结存' : '结存数' },
       { header: '备注' },
     ];
@@ -556,6 +604,7 @@ export class DullStockService {
         r.periodProductionInboundDates || '',
         r.periodShipmentQty || 0,
         r.periodShipmentDates || '',
+        r.periodAdjustmentQty || 0,
         query.flowDateFrom ? r.periodClosingQty || 0 : r.balanceQty || 0,
         r.remark || '',
       ]);
@@ -745,12 +794,14 @@ export class DullStockService {
     if (!parsed.length) throw new BadRequestException('Excel 中没有可导入的数据行');
 
     return this.dataSource.transaction(async (mgr) => {
+      await this.inventory.lock(mgr, ['dull']);
+      await this.inventory.assertWritable(mgr, 'dull', []);
       const repo = mgr.getRepository(DullStock);
       let created = 0;
       for (const p of parsed) {
         try {
           const attrs = this.normalizeAttrs(p.dto);
-          await repo.save(
+          const row = await repo.save(
             repo.create({
               ...attrs,
               unit: p.dto.unit,
@@ -763,6 +814,12 @@ export class DullStockService {
               ...auditOnCreate(user),
             }),
           );
+          if (p.dto.openingQty) {
+            await this.inventory.append(mgr, {
+              ledger: 'dull', stockKey: batchInventoryKey(row.id), sourceRef: `opening:${row.id}`,
+              unit: row.unit, bookDelta: p.dto.openingQty, physicalDelta: 0,
+            });
+          }
           created += 1;
         } catch (e: any) {
           const why = e?.response?.message ?? e?.message ?? '未知错误';
@@ -775,10 +832,39 @@ export class DullStockService {
 
   /* ==================== 库存变动流水（入库数/出库数的唯一写入口） ==================== */
 
+  previewFlow(dullId: number, dto: CreateDullStockFlowDto) {
+    return this.late.preview(this.dataSource.manager, 'dull', this.movements(dullId, dto));
+  }
+
+  private movements(dullId: number, dto: CreateDullStockFlowDto) {
+    if (!dto.occurredAt) return [];
+    return [{
+      stockKey: batchInventoryKey(dullId), occurredAt: inventorySecond(dto.occurredAt),
+      delta: dullStockFlowDirection(dto.flowType) * dto.quantity,
+    }];
+  }
+
   /** 登记一笔出入库：锁档案行 → 算新结存 → 判负 → 更新累计数 → 落流水 */
   async createFlow(dullId: number, dto: CreateDullStockFlowDto, user: CurrentUserPayload) {
     assertBusinessDateNotFuture(dto.flowDate, '发生日期');
-    return this.dataSource.transaction(async (mgr) => {
+    if (!dto.occurredAt) throw new BadRequestException('请填写呆滞品实物收发时间');
+    if (this.isStocktakeFlow(dto.flowType)) throw new BadRequestException('盘盈盘亏请在库存盘点登记');
+    const movements = this.movements(dullId, dto);
+    const occurredAt = movements[0]?.occurredAt;
+    const work = async (mgr: EntityManager) => {
+      await this.inventory.lock(mgr, ['dull'], Boolean(occurredAt));
+      const stockKey = batchInventoryKey(dullId);
+      await this.inventory.assertWritable(mgr, 'dull', [stockKey]);
+      const preview = this.late.authorize(await this.late.preview(mgr, 'dull', movements), dto.lateVersion, user);
+      const correct = async (correction: LateCorrection, eventRef: string) => {
+        const result = await this.postStocktakeAdjustment(
+          mgr, user, correction.taskId, correction.delta, '迟到库存流水的盘点更正', dullId,
+        );
+        await this.late.record(mgr, 'dull', correction, `batch:${dullId}:${result.sourceRef}`, eventRef, user);
+      };
+      const operationRef = dto.requestId ? `flow-request:${dto.requestId}` : '';
+      if (preview.rows.length && !operationRef) throw new BadRequestException('请刷新页面后确认补单');
+      for (const correction of preview.corrections.filter((entry) => entry.delta > 0)) await correct(correction, operationRef);
       const row = await this.lockRow(mgr, dullId);
       const direction = dullStockFlowDirection(dto.flowType);
       if (!direction) throw new BadRequestException('流水类型无效');
@@ -812,8 +898,19 @@ export class DullStockService {
           creatorName: auditDisplayName(user) || null,
         }),
       );
-      return { id: flow.id, dullId, balanceQty: next };
-    });
+      await this.inventory.append(mgr, {
+        ledger: 'dull', stockKey, sourceRef: `flow:${flow.id}`, unit: row.unit,
+        bookDelta: delta, physicalDelta: occurredAt ? delta : 0, occurredAt, effectiveAt: occurredAt,
+      });
+      for (const correction of preview.corrections.filter((entry) => entry.delta < 0)) await correct(correction, operationRef);
+      return { id: flow.id, dullId, balanceQty: next + preview.corrections.filter((entry) => entry.delta < 0)
+        .reduce((sum, entry) => sum + entry.delta, 0) };
+    };
+    const { requestId, ...payload } = dto;
+    return requestId
+      ? this.idempotency.execute({ scope: 'dull-stock:flow', requestId, user, payload: { dullId, ...payload },
+        isolation: 'READ COMMITTED', work })
+      : this.dataSource.transaction('READ COMMITTED', work);
   }
 
   /**
@@ -822,10 +919,42 @@ export class DullStockService {
    * 删入库流水会让结存**减少**，若这批货已经出掉了就会算成负数——那说明删错了对象
    * （该删的是那笔出库），故一律拒绝而不是把结存压到负数。
    */
-  async removeFlow(flowId: number, user: CurrentUserPayload) {
+  async previewRemoveFlow(flowId: number) {
+    const flow = await this.flowRepo.findOneBy({ id: flowId });
+    if (!flow || this.isStocktakeFlow(flow.flowType)) throw new BadRequestException('请选择可删除的库存变动流水');
+    const event = await this.flowEvent(this.dataSource.manager, flowId);
+    return this.late.preview(this.dataSource.manager, 'dull', event?.occurredAt && event.physicalDelta
+      ? [{ stockKey: batchInventoryKey(flow.dullId), occurredAt: event.occurredAt, delta: -event.physicalDelta }] : []);
+  }
+
+  private async flowEvent(manager: EntityManager, flowId: number) {
+    const [event] = await manager.query(
+      `SELECT DATE_FORMAT(occurred_at, ?) AS occurredAt, DATE_FORMAT(effective_at, ?) AS effectiveAt,
+        physical_delta AS physicalDelta FROM t_inventory_event WHERE ledger = ? AND source_ref = ?`,
+      [SQL_TIME_FORMAT, SQL_TIME_FORMAT, 'dull', `flow:${flowId}`],
+    );
+    return event as { occurredAt: string | null; effectiveAt: string; physicalDelta: number } | undefined;
+  }
+
+  async removeFlow(flowId: number, user: CurrentUserPayload, lateVersion?: string) {
     return this.dataSource.transaction(async (mgr) => {
-      const flow = await mgr.getRepository(DullStockFlow).findOne({ where: { id: flowId } });
+      await this.inventory.lock(mgr, ['dull'], true);
+      const flow = await mgr.getRepository(DullStockFlow).findOne({ where: { id: flowId }, lock: { mode: 'pessimistic_write' } });
       if (!flow) throw new NotFoundException('库存变动流水不存在');
+      if (this.isStocktakeFlow(flow.flowType)) throw new BadRequestException('盘点调整请在原盘点单冲销');
+      const stockKey = batchInventoryKey(flow.dullId);
+      await this.inventory.assertWritable(mgr, 'dull', [stockKey]);
+      const event = await this.flowEvent(mgr, flowId);
+      const movements = event?.occurredAt && event.physicalDelta
+        ? [{ stockKey, occurredAt: event.occurredAt, delta: -event.physicalDelta }] : [];
+      const preview = this.late.authorize(await this.late.preview(mgr, 'dull', movements), lateVersion, user);
+      const correct = async (correction: LateCorrection) => {
+        const result = await this.postStocktakeAdjustment(
+          mgr, user, correction.taskId, correction.delta, '更正呆滞品流水的盘点净差', flow.dullId,
+        );
+        await this.late.record(mgr, 'dull', correction, `batch:${flow.dullId}:${result.sourceRef}`, `delete-flow:${flowId}`, user);
+      };
+      for (const correction of preview.corrections.filter((entry) => entry.delta > 0)) await correct(correction);
       const row = await this.lockRow(mgr, flow.dullId);
 
       // 回滚 = 反向应用这笔流水
@@ -846,8 +975,56 @@ export class DullStockService {
         ...auditOnUpdate(user),
       });
       await mgr.getRepository(DullStockFlow).delete(flowId);
-      return { id: flowId, dullId: row.id, balanceQty: next };
+      await this.inventory.append(mgr, {
+        ledger: 'dull', stockKey, sourceRef: `delete-flow:${flowId}`, unit: row.unit,
+        bookDelta: -flow.direction * flow.quantity, physicalDelta: -(event?.physicalDelta || 0),
+        occurredAt: event?.occurredAt, effectiveAt: event?.effectiveAt,
+      });
+      const deductions = preview.corrections.filter((entry) => entry.delta < 0);
+      for (const correction of deductions) await correct(correction);
+      return { id: flowId, dullId: row.id, balanceQty: next + deductions.reduce((sum, entry) => sum + entry.delta, 0) };
     });
+  }
+
+  private isStocktakeFlow(type: string) {
+    return type === DULL_STOCK_FLOW_TYPE.STOCKTAKE_GAIN || type === DULL_STOCK_FLOW_TYPE.STOCKTAKE_LOSS;
+  }
+
+  async postStocktakeAdjustment(
+    mgr: EntityManager, user: CurrentUserPayload, stocktakeId: number, delta: number, reason: string,
+    dullId: number | null, found?: { itemNo: string; productName: string; side?: string; dimensionMm?: number },
+  ) {
+    await this.inventory.lock(mgr, ['dull']);
+    const date = businessToday();
+    if (dullId === null && found) {
+      await this.inventory.assertWritable(mgr, 'dull', [], stocktakeId);
+      const repo = mgr.getRepository(DullStock);
+      const batch = await repo.save(repo.create({
+        itemNo: found.itemNo, productName: found.productName, side: found.side ?? '',
+        dimensionMm: found.dimensionMm ?? 0, filingDate: date, unit: 'piece',
+        openingQty: 0, inboundQty: 0, outboundQty: 0, balanceQty: 0,
+        remark: `库存盘点 #${stocktakeId}`, ...auditOnCreate(user),
+      }));
+      dullId = batch.id;
+    }
+    if (dullId === null) throw new BadRequestException('缺少呆滞品批次');
+    const stockKey = batchInventoryKey(dullId);
+    await this.inventory.assertWritable(mgr, 'dull', [stockKey], stocktakeId);
+    const row = await this.lockRow(mgr, dullId);
+    const balanceQty = row.balanceQty + delta;
+    if (balanceQty < 0) throw new BadRequestException(`呆滞品「${row.itemNo}」结存不足`);
+    await mgr.getRepository(DullStock).update(dullId, { balanceQty, ...auditOnUpdate(user) });
+    const repo = mgr.getRepository(DullStockFlow);
+    const flow = await repo.save(repo.create({
+      dullId, direction: Math.sign(delta), quantity: Math.abs(delta), flowDate: date, reason,
+      flowType: delta > 0 ? DULL_STOCK_FLOW_TYPE.STOCKTAKE_GAIN : DULL_STOCK_FLOW_TYPE.STOCKTAKE_LOSS,
+      creatorId: user.id, creatorName: auditDisplayName(user) || null,
+    }));
+    const sourceRef = `flow:${flow.id}`;
+    await this.inventory.append(mgr, {
+      ledger: 'dull', stockKey, sourceRef, unit: row.unit, bookDelta: delta, physicalDelta: 0,
+    });
+    return { sourceRef, dullId };
   }
 
   /* ==================== 内部 ==================== */

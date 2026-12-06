@@ -1,5 +1,6 @@
 <template>
   <div class="page">
+    <StocktakePendingNotice ledger="part" />
     <el-card shadow="never" class="filter-card">
       <el-form :inline="true" class="filter-bar" @submit.prevent="runKeywordSearch">
         <el-form-item label="关键字">
@@ -211,6 +212,14 @@
               <div class="hint">正为增、负为减；不接受 0</div>
             </el-form-item>
           </el-col>
+          <el-col :span="12">
+            <el-form-item label="发生时间">
+              <el-date-picker v-model="form.occurredAt" type="datetime" value-format="YYYY-MM-DD HH:mm:ss" />
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="实物流转"><el-checkbox v-model="form.physical">同时发生实物增减</el-checkbox></el-form-item>
+          </el-col>
           <!-- 调整原因收敛成几个预设，便于事后按类统计；选「其他」再补充具体原因，
                否则流水上留一个光秃秃的「其他」等于没写，失去追溯意义 -->
           <el-col :span="isOtherReason ? 10 : 24">
@@ -262,14 +271,17 @@
 </template>
 
 <script setup lang="ts">
+import { formatDateTime } from '@/utils/date';
+import { newCreateRequestId } from '@/utils/idempotency';
 import { computed, onActivated, reactive, ref } from 'vue';
-import { ElMessage, type FormInstance, type FormRules } from 'element-plus';
+import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus';
 import { Search, Plus, EditPen, InfoFilled, Upload, Download } from '@element-plus/icons-vue';
 import {
   getPartStockList,
   getPartStockSummary,
   getPartAdjustList,
   adjustPartStock,
+  previewPartStockAdjustment,
   downloadPartStockExport,
   downloadPartStockTemplate,
   importPartStock,
@@ -297,6 +309,7 @@ import {
   tagTypeOf,
 } from '@/constants/dict';
 import AppTable from '@/components/AppTable.vue';
+import StocktakePendingNotice from '@/views/stocktake/StocktakePendingNotice.vue';
 import AppPagination from '@/components/AppPagination.vue';
 import AppActions from '@/components/AppActions.vue';
 import ColorTag from '@/components/ColorTag.vue';
@@ -374,6 +387,8 @@ const saving = ref(false);
 const editRow = ref<PartBalanceRow | null>(null);
 const formRef = ref<FormInstance>();
 const form = reactive({
+  occurredAt: formatDateTime(new Date()),
+  physical: true,
   itemNo: '',
   partType: 'outer',
   side: '' as string | undefined,
@@ -422,6 +437,8 @@ function openAdjust(row?: PartBalanceRow) {
   form.materialThickness = row?.materialThickness ?? '';
   form.dimensionMm = row?.dimensionMm ?? 0;
   form.delta = 0;
+  form.occurredAt = formatDateTime(new Date());
+  form.physical = true;
   form.reason = '';
   form.reasonDetail = '';
   form.remark = row?.remark ?? '';
@@ -436,7 +453,10 @@ async function onSubmit() {
   }
   saving.value = true;
   try {
-    const res = await adjustPartStock({
+    const payload = {
+      occurredAt: form.occurredAt,
+      physical: form.physical,
+      requestId: newCreateRequestId(),
       itemNo: form.itemNo.trim(),
       partType: form.partType,
       side: form.side || '',
@@ -452,7 +472,17 @@ async function onSubmit() {
         ? `${PART_ADJUST_REASON_OTHER}：${form.reasonDetail.trim()}`
         : form.reason,
       remark: form.remark || undefined,
-    });
+    };
+    const late = await previewPartStockAdjustment(payload);
+    if (late.rows.length) {
+      try {
+        await ElMessageBox.confirm(
+          late.rows.map((row) => `${row.docNo} 第 ${row.lineId} 行，盘点净更正 ${row.delta} 支`).join('\n'),
+          '确认补单与盘点更正', { type: 'warning' },
+        );
+      } catch { return; }
+    }
+    const res = await adjustPartStock({ ...payload, lateVersion: late.version });
     ElMessage.success(`已调整，当前余量 ${res.quantity} 支`);
     dialogVisible.value = false;
     // 展开过的流水已过期，清掉让下次展开重新拉

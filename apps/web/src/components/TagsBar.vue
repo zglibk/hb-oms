@@ -73,19 +73,23 @@ function isActive(tab: TabItem) {
 }
 
 function onClick(tab: TabItem) {
-  if (!isActive(tab)) router.push(tab.path);
+  if (!isActive(tab)) router.push(tab.fullPath);
 }
 
 function onClose(tab: TabItem) {
   const wasActive = isActive(tab);
   const next = tagsStore.removeTab(tab.path);
-  if (wasActive && next) router.push(next.path);
+  if (wasActive && next) router.push(next.fullPath);
+}
+
+function refreshTab(fullPath: string) {
+  router.replace('/redirect' + fullPath);
 }
 
 function onCommand(cmd: string) {
   if (cmd === 'refresh') {
     // 通过重定向触发当前页 reload
-    router.replace({ path: '/redirect' + route.fullPath });
+    refreshTab(route.fullPath);
   } else if (cmd === 'closeOthers') {
     tagsStore.removeOthers(route.path);
   } else if (cmd === 'closeAll') {
@@ -115,7 +119,7 @@ function closeCtx() {
 
 function ctxRefresh() {
   closeCtx();
-  if (ctx.tab) router.replace({ path: '/redirect' + ctx.tab.path });
+  if (ctx.tab) refreshTab(ctx.tab.fullPath);
 }
 function ctxClose() {
   if (ctx.tab) onClose(ctx.tab);
@@ -124,7 +128,7 @@ function ctxClose() {
 function ctxCloseOthers() {
   if (ctx.tab) {
     tagsStore.removeOthers(ctx.tab.path);
-    if (!isActive(ctx.tab)) router.push(ctx.tab.path);
+    onClick(ctx.tab);
   }
   closeCtx();
 }

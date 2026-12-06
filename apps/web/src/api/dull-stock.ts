@@ -94,6 +94,7 @@ export interface DullStockSummary {
   periodProductionIssuePcs: number;
   periodProductionInboundPcs: number;
   periodShipmentPcs: number;
+  periodAdjustmentPcs: number;
 }
 
 /** 建档/编辑入参（属性 + 单位 + 建档日期 + 期初数；入库数/出库数不在此列） */
@@ -120,6 +121,9 @@ export interface DullStockPayload {
 
 /** 登记一笔库存变动（入库数/出库数的唯一写入口） */
 export interface DullStockFlowPayload {
+  occurredAt?: string;
+  lateVersion?: string;
+  requestId?: string;
   flowType: string;
   quantity: number;
   flowDate: string;
@@ -157,9 +161,13 @@ export const createDullStockFlow = (id: number, data: DullStockFlowPayload) =>
   );
 
 /** 删除录错的流水；服务端同事务回滚累计数 */
-export const deleteDullStockFlow = (flowId: number) =>
+export const previewDullStockFlowRemoval = (flowId: number) =>
+  request.get<unknown, import('./finished-stock').LateMovementPreview>(`/api/dull-stock/flow/${flowId}/remove-preview`);
+
+export const deleteDullStockFlow = (flowId: number, lateVersion?: string) =>
   request.delete<any, { id: number; dullId: number; balanceQty: number }>(
     `/api/dull-stock/flow/${flowId}`,
+    { params: { lateVersion } },
   );
 
 export const getDullStockDeliveryNote = (flowId: number) =>
@@ -190,3 +198,6 @@ export const importDullStock = (file: File) => {
     headers: { 'Content-Type': 'multipart/form-data' },
   });
 };
+
+export const previewDullStockFlow = (id: number, data: DullStockFlowPayload) =>
+  request.post<unknown, import('./finished-stock').LateMovementPreview>(`/api/dull-stock/${id}/flow-preview`, data);

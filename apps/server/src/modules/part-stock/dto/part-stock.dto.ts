@@ -1,3 +1,4 @@
+import { IsUUID, IsBoolean } from 'class-validator';
 import {
   IsIn,
   IsInt,
@@ -50,6 +51,10 @@ export class PartDimensionDto {
  * 一切变动都必须带 delta 与原因走流水。
  */
 export class AdjustPartStockDto extends PartDimensionDto {
+  @IsOptional() @IsString() @MaxLength(19) occurredAt?: string;
+  @IsOptional() @IsString() @MaxLength(64) lateVersion?: string;
+  @IsOptional() @IsUUID() requestId?: string;
+  @IsOptional() @IsBoolean() physical?: boolean;
   /** 调整量（支）：正为增、负为减；不接受 0（无意义的空流水） */
   @Type(() => Number)
   @IsInt({ message: '调整量必须为整数' })

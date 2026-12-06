@@ -8,6 +8,8 @@ import { ProductSnapshotService } from './services/product-snapshot.service';
 import { PdfService } from './services/pdf.service';
 import { RecordOwnershipService } from './services/record-ownership.service';
 import { IdempotencyService } from './services/idempotency.service';
+import { StocktakeLateService } from './services/stocktake-late.service';
+import { InventoryEventsService } from './services/inventory-events.service';
 import { OrderReferenceLockService } from './services/order-reference-lock.service';
 import { Department } from '../modules/system/entities/department.entity';
 import { OperationLog } from '../modules/system/entities/operation-log.entity';
@@ -41,6 +43,8 @@ import { CustomerDisplayService } from './services/customer-display.service';
     RecordOwnershipService,
     IdempotencyService,
     OrderReferenceLockService,
+    InventoryEventsService,
+    StocktakeLateService,
   ],
   exports: [
     CustomerDisplayService,
@@ -53,6 +57,8 @@ import { CustomerDisplayService } from './services/customer-display.service';
     RecordOwnershipService,
     IdempotencyService,
     OrderReferenceLockService,
+    InventoryEventsService,
+    StocktakeLateService,
   ],
 })
 export class CommonModule {}

@@ -1,3 +1,4 @@
+import { IsUUID } from 'class-validator';
 import {
   IsDateString,
   IsIn,
@@ -90,6 +91,9 @@ export class UpdateDullStockDto extends CreateDullStockDto {}
 
 /** 登记一笔出入库（入库数/出库数的唯一写入口） */
 export class CreateDullStockFlowDto {
+  @IsOptional() @IsString() @MaxLength(19) occurredAt?: string;
+  @IsOptional() @IsString() @MaxLength(64) lateVersion?: string;
+  @IsOptional() @IsUUID() requestId?: string;
   @IsIn(FLOW_TYPE_VALUES, { message: '流水类型只能是客户退货、生产领料、生产入库或出货' })
   flowType: string;
 

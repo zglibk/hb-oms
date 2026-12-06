@@ -4,6 +4,7 @@ import { DataSource } from 'typeorm';
 import {
   DIMENSION_UNIT,
   EXPORT_ROW_LIMIT,
+  FINISHED_BIZ_TYPE,
   FINISHED_BIZ_TYPE_OPTIONS,
   FINISHED_DOC_STATUS,
   ORDER_STATUS,
@@ -139,6 +140,7 @@ export interface PeriodSummaryRow {
   opening: number;
   periodIn: number;
   periodOut: number;
+  periodAdjustment: number;
   periodEnd: number;
   flows: PeriodFlowRow[];
 }
@@ -320,6 +322,9 @@ export class ProductSummaryService {
                        THEN fd.direction * fi.quantity ELSE 0 END)  AS periodIn,
               SUM(CASE WHEN fd.doc_date >= ? AND ${OUTBOUND_FAMILY_SQL}
                        THEN -fd.direction * fi.quantity ELSE 0 END) AS periodOut,
+              SUM(CASE WHEN fd.doc_date >= ? AND
+                (fd.biz_type IN (?, ?) OR (fd.biz_type = ? AND fo.biz_type IN (?, ?)))
+                THEN fd.direction * fi.quantity ELSE 0 END) AS periodAdjustment,
               SUM(CASE WHEN fd.doc_date >= ? THEN 1 ELSE 0 END)     AS periodCnt
          FROM t_finished_item fi
          JOIN t_finished_doc  fd ON fd.id = fi.doc_id
@@ -334,6 +339,9 @@ export class ProductSummaryService {
         from,
         ...OUTBOUND_FAMILY_PARAMS,
         from,
+        FINISHED_BIZ_TYPE.STOCKTAKE_GAIN, FINISHED_BIZ_TYPE.STOCKTAKE_LOSS, FINISHED_BIZ_TYPE.REVERSAL,
+        FINISHED_BIZ_TYPE.STOCKTAKE_GAIN, FINISHED_BIZ_TYPE.STOCKTAKE_LOSS,
+        from,
         FINISHED_DOC_STATUS.CONFIRMED,
         to,
       ],
@@ -344,19 +352,20 @@ export class ProductSummaryService {
       total: 0,
       page,
       pageSize,
-      summary: { kinds: 0, totalOpening: 0, totalIn: 0, totalOut: 0, totalEnd: 0 },
+      summary: { kinds: 0, totalOpening: 0, totalIn: 0, totalOut: 0, totalAdjustment: 0, totalEnd: 0 },
     });
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? 20;
     if (!flowRows.length) return emptyResult(page, pageSize);
 
-    const flowByPid = new Map<number, { opening: number; periodIn: number; periodOut: number }>(
+    const flowByPid = new Map<number, { opening: number; periodIn: number; periodOut: number; periodAdjustment: number }>(
       flowRows.map((r) => [
         Number(r.pid),
         {
           opening: Number(r.openingQty) || 0,
           periodIn: Number(r.periodIn) || 0,
           periodOut: Number(r.periodOut) || 0,
+          periodAdjustment: Number(r.periodAdjustment) || 0,
         },
       ]),
     );
@@ -481,6 +490,7 @@ export class ProductSummaryService {
           opening: 0,
           periodIn: 0,
           periodOut: 0,
+          periodAdjustment: 0,
           periodEnd: 0,
           flows: [],
           pids: [],
@@ -490,6 +500,7 @@ export class ProductSummaryService {
       row.opening += flow.opening;
       row.periodIn += flow.periodIn;
       row.periodOut += flow.periodOut;
+      row.periodAdjustment += flow.periodAdjustment;
       if (!row.itemNo && p.itemNo) row.itemNo = p.itemNo;
       if (!row.productName && p.productName) row.productName = p.productName;
       row.customerReferences.push({ orderProductId: pid, customerName: p.customerName ?? null });
@@ -502,7 +513,7 @@ export class ProductSummaryService {
     const allRows = [...map.values()];
     allRows.forEach((r) => {
       // 期末 = 期初 + 期间入 − 期间出（同一份流水推算，天然勾稽；不另查余额表）
-      r.periodEnd = r.opening + r.periodIn - r.periodOut;
+      r.periodEnd = r.opening + r.periodIn - r.periodOut + r.periodAdjustment;
     });
     allRows.sort(
       (a, b) =>
@@ -516,10 +527,11 @@ export class ProductSummaryService {
         s.totalOpening += r.opening;
         s.totalIn += r.periodIn;
         s.totalOut += r.periodOut;
+        s.totalAdjustment += r.periodAdjustment;
         s.totalEnd += r.periodEnd;
         return s;
       },
-      { kinds: allRows.length, totalOpening: 0, totalIn: 0, totalOut: 0, totalEnd: 0 },
+      { kinds: allRows.length, totalOpening: 0, totalIn: 0, totalOut: 0, totalAdjustment: 0, totalEnd: 0 },
     );
 
     const paged = allRows.slice((page - 1) * pageSize, page * pageSize);
@@ -756,6 +768,7 @@ export class ProductSummaryService {
       { header: '期初结存' },
       { header: '期间入库' },
       { header: '期间出库' },
+      { header: '盘点净调整' },
       { header: '期末结存' },
     ];
     ws.columns = columns.map((c) => ({ header: c.header }));
@@ -773,6 +786,7 @@ export class ProductSummaryService {
         r.opening,
         r.periodIn,
         r.periodOut,
+        r.periodAdjustment,
         r.periodEnd,
       ]);
     });
@@ -786,12 +800,13 @@ export class ProductSummaryService {
     put('期初结存', summary.totalOpening);
     put('期间入库', summary.totalIn);
     put('期间出库', summary.totalOut);
+    put('盘点净调整', summary.totalAdjustment);
     put('期末结存', summary.totalEnd);
     ws.addRow(cells).font = { bold: true };
     styleSheet(ws, {
       centerColumns: this.centerCols(columns, [
         '序号', '产品代码', dimHeader, '节数', '料厚', '表面处理', '颜色',
-        '期初结存', '期间入库', '期间出库', '期末结存',
+        '期初结存', '期间入库', '期间出库', '盘点净调整', '期末结存',
       ]),
     });
 

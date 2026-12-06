@@ -25,6 +25,7 @@ import { FinishedDoc } from './entities/finished-doc.entity';
 import { FinishedItem } from './entities/finished-item.entity';
 import { FinishedBalance } from './entities/finished-balance.entity';
 import {
+  ConfirmFinishedDocDto,
   CreateFinishedDocDto,
   QueryBalanceDto,
   QueryFinishedDocDto,
@@ -73,11 +74,14 @@ import {
   styleSheet,
 } from '../../common/utils/excel.util';
 import { IdempotencyService } from '../../common/services/idempotency.service';
+import { StocktakeLateService, type LateCorrection } from '../../common/services/stocktake-late.service';
+import { finishedInventoryKey, InventoryEventsService, inventorySecond, SQL_TIME_FORMAT } from '../../common/services/inventory-events.service';
 import { OrderReferenceLockService } from '../../common/services/order-reference-lock.service';
 
 /** 单据类型 → 采番前缀（设计文档 §4.7：期初走 FGO 序列） */
 function prefixOf(bizType: string): string {
   if (bizType === FINISHED_BIZ_TYPE.INBOUND) return 'FGI';
+  if (bizType === FINISHED_BIZ_TYPE.STOCKTAKE_GAIN || bizType === FINISHED_BIZ_TYPE.STOCKTAKE_LOSS) return 'FGA';
   if (bizType === FINISHED_BIZ_TYPE.REVERSAL) return 'FGR';
   return 'FGO';
 }
@@ -113,6 +117,8 @@ export class FinishedStockService {
     private readonly ownership: RecordOwnershipService,
     private readonly idempotency: IdempotencyService,
     private readonly orderReferenceLock: OrderReferenceLockService,
+    private readonly inventory: InventoryEventsService,
+    private readonly late: StocktakeLateService,
   ) {}
 
   /* ==================== 查询 ==================== */
@@ -1275,6 +1281,10 @@ export class FinishedStockService {
 
   /* ==================== 建单 / 编辑 ==================== */
 
+  async shutdownStatus() {
+    return { frozen: (await this.inventory.frozenShutdownId(this.dataSource.manager)) !== null };
+  }
+
   /** 建草稿单；单号事务内采番，明细快照由服务端读取落库 */
   async create(dto: CreateFinishedDocDto, user: CurrentUserPayload) {
     if (dto.bizType !== FINISHED_BIZ_TYPE.OPENING_BALANCE) {
@@ -1505,24 +1515,43 @@ export class FinishedStockService {
    * 2. **余额行锁**：对涉及的余额行 `SELECT ... FOR UPDATE`，防并发超扣（§7.8）。
    * 3. **结存不得为负**：出库与「红字冲销入库单」都会减库存，减到负数一律拒绝（§7.2）。
    */
-  async confirm(id: number, user: CurrentUserPayload) {
-    return this.dataSource.transaction('READ COMMITTED', async (mgr) => {
+  async confirmPreview(id: number, user: CurrentUserPayload, dto: ConfirmFinishedDocDto) {
+    const actual = dto.occurredAt ? inventorySecond(dto.occurredAt) : undefined;
+    const doc = await this.docRepo.findOneBy({ id });
+    if (!doc) throw new NotFoundException('成品单据不存在');
+    this.assertDraft(doc, '预览');
+    await this.ownership.assertCanModify('finished', doc, user, '确认');
+    const items = await this.itemRepo.find({ where: { docId: id }, order: { id: 'ASC' } });
+    return this.late.preview(this.dataSource.manager, 'finished', this.movements(doc, items, actual));
+  }
+
+  async confirm(id: number, user: CurrentUserPayload, dto: ConfirmFinishedDocDto = {}) {
+    const actual = dto.occurredAt ? inventorySecond(dto.occurredAt) : undefined;
+    const work = async (mgr: EntityManager) => {
+      await this.inventory.lock(mgr, ['finished'], Boolean(actual));
       const doc = await this.lockDoc(mgr, id);
       this.assertDraft(doc, '确认');
+      if (!actual && doc.bizType !== FINISHED_BIZ_TYPE.OPENING_BALANCE) {
+        throw new BadRequestException('请填写成品实际收发时间');
+      }
       await this.ownership.assertCanModify('finished', doc, user, '确认');
 
       const itemRepo = mgr.getRepository(FinishedItem);
-      let items = await itemRepo.find({ where: { docId: id } });
+      let items = await itemRepo.find({ where: { docId: id }, order: { id: 'ASC' } });
       if (!items.length) throw new BadRequestException('单据没有明细，不能确认');
 
       if (doc.bizType === FINISHED_BIZ_TYPE.SALE_OUTBOUND) {
         // 确认前锁定订单再读取明细，覆盖草稿保存后订单客户被更正的情况。
         await this.orderReferenceLock.lockByProductIds(mgr, items.map((item) => item.orderProductId));
-        items = await itemRepo.find({ where: { docId: id } });
+        items = await itemRepo.find({ where: { docId: id }, order: { id: 'ASC' } });
         await this.assertSingleDeliveryCustomer(mgr, items);
       }
 
-      await this.applyItemsToBalance(mgr, doc, items, user);
+      const movements = this.movements(doc, items, actual);
+      const preview = this.late.authorize(await this.late.preview(mgr, 'finished', movements), dto.lateVersion, user);
+      await this.applyLateCorrections(mgr, doc, items, preview.corrections.filter((row) => row.delta > 0), user);
+      await this.applyItemsToBalance(mgr, doc, items, user, { occurredAt: actual });
+      await this.applyLateCorrections(mgr, doc, items, preview.corrections.filter((row) => row.delta < 0), user);
 
       await mgr.getRepository(FinishedDoc).update(id, {
         status: FINISHED_DOC_STATUS.CONFIRMED,
@@ -1533,7 +1562,76 @@ export class FinishedStockService {
       // 保证库存与订单状态一起成立或一起回滚
       const sync = await syncOrderFinishState(mgr, this.orderIdsOf(items), user);
       return { id, status: FINISHED_DOC_STATUS.CONFIRMED, ...sync };
+    };
+    return dto.requestId
+      ? this.idempotency.execute({ scope: 'finished-stock:confirm', requestId: dto.requestId, user,
+        payload: { id, actual, version: dto.lateVersion }, isolation: 'READ COMMITTED', work })
+      : this.dataSource.transaction('READ COMMITTED', work);
+  }
+
+  private movements(doc: FinishedDoc, items: FinishedItem[], actual?: string) {
+    if (!actual || doc.bizType === FINISHED_BIZ_TYPE.OPENING_BALANCE) return [];
+    return items.map((item) => ({ stockKey: finishedInventoryKey(item.orderProductId, item.side, item.batchNo),
+      occurredAt: actual, delta: doc.direction * item.quantity }));
+  }
+
+  private async applyLateCorrections(
+    mgr: EntityManager, doc: FinishedDoc, items: FinishedItem[], corrections: LateCorrection[], user: CurrentUserPayload,
+  ) {
+    for (const correction of corrections) {
+      const original = items.find((item) => finishedInventoryKey(item.orderProductId, item.side, item.batchNo) === correction.stockKey);
+      if (!original) throw new BadRequestException('补单库存行已变化，请重新预览');
+      const [result] = await this.postStocktakeAdjustment(mgr, correction.taskId, user, [{
+        orderProductId: original.orderProductId, side: original.side, batchNo: original.batchNo,
+        delta: correction.delta, reason: `单据 ${doc.docNo} 的盘点更正`,
+      }]);
+      await this.late.record(mgr, 'finished', correction, result.sourceRef, `doc:${doc.id}`, user);
+    }
+  }
+
+  async previewReverse(id: number, dto: ReverseFinishedDocDto) {
+    const mgr = this.dataSource.manager;
+    const origin = await this.docRepo.findOneBy({ id });
+    if (!origin || origin.status !== FINISHED_DOC_STATUS.CONFIRMED) throw new BadRequestException('请选择已确认单据');
+    const items = await this.itemRepo.find({ where: { docId: id }, order: { id: 'ASC' } });
+    const plan = await this.reversalItems(mgr, items, dto);
+    const events = await this.reversalEvents(mgr, items, plan, -origin.direction);
+    return this.late.preview(mgr, 'finished', events.movements);
+  }
+
+  private async reversalItems(
+    mgr: EntityManager, items: FinishedItem[], dto: ReverseFinishedDocDto,
+  ) {
+    const reversed = await this.loadReversedQty(items.map((item) => item.id), mgr);
+    return (dto.items?.length ? dto.items : items.map((item) => ({
+      originItemId: item.id, quantity: item.quantity - (reversed.get(item.id) ?? 0),
+    }))).filter((item) => item.quantity > 0).sort((a, b) => a.originItemId - b.originItemId);
+  }
+
+  private async reversalEvents(
+    mgr: EntityManager, items: FinishedItem[], plan: Array<{ originItemId: number; quantity: number }>, direction: number,
+  ) {
+    const refs = plan.map((row) => `item:${row.originItemId}`);
+    const byRef = new Map<string, { occurredAt: string | null; effectiveAt: string; physicalDelta: number }>();
+    if (refs.length) {
+      const originals = await mgr.query(
+        `SELECT source_ref AS sourceRef, DATE_FORMAT(occurred_at, ?) AS occurredAt,
+          DATE_FORMAT(effective_at, ?) AS effectiveAt, physical_delta AS physicalDelta FROM t_inventory_event
+         WHERE ledger = 'finished' AND source_ref IN (?)`,
+        [SQL_TIME_FORMAT, SQL_TIME_FORMAT, refs],
+      );
+      for (const event of originals) byRef.set(event.sourceRef, event);
+    }
+    const movements = plan.flatMap((row) => {
+      const event = byRef.get(`item:${row.originItemId}`);
+      const original = items.find((item) => item.id === row.originItemId);
+      if (!original || !event?.physicalDelta || !event.occurredAt) return [];
+      return [{
+        stockKey: finishedInventoryKey(original.orderProductId, original.side, original.batchNo),
+        occurredAt: event.occurredAt, delta: direction * row.quantity,
+      }];
     });
+    return { byRef, movements };
   }
 
   /**
@@ -1550,7 +1648,11 @@ export class FinishedStockService {
       payload: { originDocId: id, ...reversePayload },
       isolation: 'READ COMMITTED',
       work: async (mgr) => {
+      await this.inventory.lock(mgr, ['finished'], true);
       const origin = await this.lockDoc(mgr, id);
+      if ([FINISHED_BIZ_TYPE.STOCKTAKE_GAIN, FINISHED_BIZ_TYPE.STOCKTAKE_LOSS].some((type) => type === origin.bizType)) {
+        throw new BadRequestException('盘点调整单请在库存盘点中按原行冲销');
+      }
       if (origin.status !== FINISHED_DOC_STATUS.CONFIRMED) {
         throw new BadRequestException('仅「已确认」的单据可以红字冲销');
       }
@@ -1566,16 +1668,12 @@ export class FinishedStockService {
         mgr,
       );
 
-      // 未指定明细 = 整单按剩余可冲量全额冲销
-      const plan = (dto.items?.length
-        ? dto.items
-        : originItems.map((it) => ({
-            originItemId: it.id,
-            quantity: (it.quantity || 0) - (reversed.get(it.id) ?? 0),
-          }))
-      ).filter((r) => r.quantity > 0);
+      const plan = await this.reversalItems(mgr, originItems, dto);
       if (!plan.length) throw new BadRequestException('该单已全部冲销，没有可冲销的数量');
 
+      if (new Set(plan.map((row) => row.originItemId)).size !== plan.length) {
+        throw new BadRequestException('同一原单明细只能选择一次');
+      }
       for (const row of plan) {
         const src = originMap.get(row.originItemId);
         if (!src) throw new BadRequestException(`明细行 ${row.originItemId} 不属于本单据`);
@@ -1619,7 +1717,11 @@ export class FinishedStockService {
       const saved = await mgr.getRepository(FinishedItem).save(redItems);
 
       // 红字单建后立即生效：驱动余额（红字豁免装配闸门，但结存仍不得为负）
-      await this.applyItemsToBalance(mgr, redDoc, saved, user);
+      const events = await this.reversalEvents(mgr, originItems, plan, redDoc.direction);
+      const preview = this.late.authorize(await this.late.preview(mgr, 'finished', events.movements), dto.lateVersion, user);
+      await this.applyLateCorrections(mgr, redDoc, saved, preview.corrections.filter((row) => row.delta > 0), user);
+      await this.applyItemsToBalance(mgr, redDoc, saved, user, { originalEvents: events.byRef });
+      await this.applyLateCorrections(mgr, redDoc, saved, preview.corrections.filter((row) => row.delta < 0), user);
 
       // 冲销出库单会让发货欠数回正 → 已完结订单需自动重开（§3.1）
       const sync = await syncOrderFinishState(mgr, this.orderIdsOf(saved), user);
@@ -1644,8 +1746,16 @@ export class FinishedStockService {
     doc: FinishedDoc,
     items: FinishedItem[],
     user: CurrentUserPayload,
+    movement: {
+      stocktakeId?: number;
+      occurredAt?: string;
+      originalEvents?: Map<string, { occurredAt: string | null; effectiveAt: string; physicalDelta: number }>;
+    } = {},
   ) {
     void user;
+    await this.inventory.lock(mgr, ['finished']);
+    await this.inventory.assertWritable(mgr, 'finished',
+      items.map((item) => finishedInventoryKey(item.orderProductId, item.side, item.batchNo)), movement.stocktakeId);
     // 同一单内同键明细先合并，避免逐行判定时漏算本单内的累计影响
     const merged = new Map<string, { item: FinishedItem; qty: number }>();
     items.forEach((it) => {
@@ -1708,6 +1818,68 @@ export class FinishedStockService {
       }
       await mgr.getRepository(FinishedBalance).update(balance.id, { quantity: next });
     }
+    for (const item of items) {
+      const delta = doc.direction * item.quantity;
+      const original = item.originItemId ? movement.originalEvents?.get(`item:${item.originItemId}`) : undefined;
+      const occurredAt = movement.occurredAt ?? original?.occurredAt;
+      await this.inventory.append(mgr, {
+        ledger: 'finished', stockKey: finishedInventoryKey(item.orderProductId, item.side, item.batchNo),
+        sourceRef: `item:${item.id}`, unit: 'piece', bookDelta: delta,
+        physicalDelta: movement.occurredAt || original?.physicalDelta ? delta : 0,
+        effectiveAt: original?.effectiveAt ?? movement.occurredAt, occurredAt,
+      });
+    }
+  }
+
+  /** 确认盘点库存调整时沿用成品单据及余额事务。 */
+  async postStocktakeAdjustment(
+    mgr: EntityManager,
+    stocktakeId: number,
+    user: CurrentUserPayload,
+    rows: Array<{ orderProductId: number; side: string; batchNo: string; delta: number; reason: string; originItemId?: number }>,
+  ) {
+    await this.inventory.lock(mgr, ['finished']);
+    await this.orderReferenceLock.lockByProductIds(mgr, rows.map((row) => row.orderProductId));
+    const results: Array<{ row: typeof rows[number]; sourceRef: string }> = [];
+    const groups = new Map<string, typeof rows>();
+    for (const row of rows) {
+      const key = row.originItemId ? `reverse:${await this.originDocIdOf(mgr, row.originItemId)}` : String(Math.sign(row.delta));
+      const group = groups.get(key) ?? [];
+      group.push(row);
+      groups.set(key, group);
+    }
+    for (const [key, group] of groups) {
+      const direction = Math.sign(group[0].delta);
+      const originDocId = key.startsWith('reverse:') ? Number(key.slice(8)) : null;
+      const bizType = originDocId ? FINISHED_BIZ_TYPE.REVERSAL :
+        direction > 0 ? FINISHED_BIZ_TYPE.STOCKTAKE_GAIN : FINISHED_BIZ_TYPE.STOCKTAKE_LOSS;
+      const repo = mgr.getRepository(FinishedDoc);
+      const doc = await repo.save(repo.create({
+        docNo: await this.numberGenerator.generate(prefixOf(bizType), mgr),
+        bizType, direction, docDate: businessToday(), status: FINISHED_DOC_STATUS.CONFIRMED,
+        originDocId, remark: `库存盘点 #${stocktakeId}`, ...auditOnCreate(user),
+      }));
+      await this.writeItems(mgr, doc.id, group.map((row) => ({
+        ...row, quantity: Math.abs(row.delta), remark: row.reason,
+      })), bizType);
+      const itemRepo = mgr.getRepository(FinishedItem);
+      const items = await itemRepo.find({ where: { docId: doc.id }, order: { sort: 'ASC' } });
+      if (originDocId) {
+        for (const [index, item] of items.entries()) {
+          item.originItemId = group[index].originItemId ?? null;
+        }
+        await itemRepo.save(items);
+      }
+      await this.applyItemsToBalance(mgr, doc, items, user, { stocktakeId });
+      items.forEach((item, index) => results.push({ row: group[index], sourceRef: `item:${item.id}` }));
+    }
+    return results;
+  }
+
+  private async originDocIdOf(mgr: EntityManager, itemId: number) {
+    const item = await mgr.getRepository(FinishedItem).findOneBy({ id: itemId });
+    if (!item) throw new BadRequestException('原盘点调整明细不存在');
+    return item.docId;
   }
 
   /**

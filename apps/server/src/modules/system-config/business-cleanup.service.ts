@@ -1,3 +1,4 @@
+import { InventoryEventsService } from '../../common/services/inventory-events.service';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
@@ -103,6 +104,7 @@ export class BusinessCleanupService {
     private readonly dataSource: DataSource,
     private readonly config: ConfigService,
     private readonly customerDisplay: CustomerDisplayService,
+    private readonly inventory: InventoryEventsService,
   ) {}
 
   async preview(dto: PreviewBusinessCleanupDto, userId: number) {
@@ -231,6 +233,7 @@ export class BusinessCleanupService {
 
     try {
       return await this.dataSource.transaction('REPEATABLE READ', async (manager) => {
+        await this.inventory.lock(manager, ['finished'], true);
         // 正常成品写入先锁单头。以相同顺序锁住已预览的单头，再锁订单日期范围和插入间隙。
         const docIds = preview.rows.finishedDocs.map((row) => row.id);
         const docs = await this.readBy<DocumentRow>(manager, 't_finished_doc', [['id', docIds]], true);
@@ -243,6 +246,17 @@ export class BusinessCleanupService {
         }
         this.assertExecutable(plan, token, mode);
 
+        const productIds = plan.deletionRows.products.map((row) => row.id);
+        if (productIds.length) {
+          await this.inventory.assertWritable(manager, 'finished', []);
+          const [stocktake] = await manager.query(
+            `SELECT s.doc_no AS docNo FROM t_stocktake_line l JOIN t_stocktake s ON s.id = l.stocktake_id
+             WHERE s.ledger = 'finished' AND s.state <> 'cancelled'
+               AND CAST(JSON_UNQUOTE(JSON_EXTRACT(l.source_snapshot, '$.orderProductId')) AS UNSIGNED) IN (?)
+             LIMIT 1`, [productIds],
+          );
+          if (stocktake) throw new ConflictException(`范围内订单关联盘点单 ${stocktake.docNo}，不能清理`);
+        }
         const counts = rowCounts(plan.deletionRows);
         for (const kind of CLEANUP_KINDS) {
           counts[kind] = 0;

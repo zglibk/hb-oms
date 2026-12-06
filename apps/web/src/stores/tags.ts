@@ -2,8 +2,10 @@ import { defineStore } from 'pinia';
 
 /** 标签栏中一个已访问的页面 */
 export interface TabItem {
-  /** 完整路由路径（含参数），作为唯一标识 */
+  /** 路由路径，作为标签的唯一标识 */
   path: string;
+  /** 最近一次访问的完整地址，包含查询参数和锚点 */
+  fullPath: string;
   /** 显示标题 */
   title: string;
   /** 路由 name，用于 keep-alive 缓存控制 */
@@ -18,14 +20,16 @@ interface TagsState {
 
 export const useTagsStore = defineStore('tags', {
   state: (): TagsState => ({
-    visitedTabs: [{ path: '/home', title: '首页', name: 'Home', affix: true }],
+    visitedTabs: [{ path: '/home', fullPath: '/home', title: '首页', name: 'Home', affix: true }],
   }),
 
   actions: {
-    /** 新增访问标签（已存在则跳过） */
+    /** 记录访问地址，每个路由路径保留一个标签。 */
     addTab(tab: TabItem) {
-      if (!tab.path || this.visitedTabs.some((t) => t.path === tab.path)) return;
-      this.visitedTabs.push(tab);
+      if (!tab.path) return;
+      const existing = this.visitedTabs.find((t) => t.path === tab.path);
+      if (existing) existing.fullPath = tab.fullPath;
+      else this.visitedTabs.push(tab);
     },
 
     /**

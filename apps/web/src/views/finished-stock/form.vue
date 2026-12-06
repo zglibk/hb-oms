@@ -1,68 +1,60 @@
 <template>
-  <div class="page">
-    <el-card shadow="never" v-loading="pageLoading">
-      <div class="form-header">
-        <div class="form-title">
-          <el-button size="small" :icon="Back" @click="goBack">返回列表</el-button>
-          <span class="title-text">{{ editId ? '编辑' : '新增' }}{{ bizLabel }}</span>
-          <span v-if="docNo" class="title-sub">{{ docNo }}</span>
+  <div class="page stock-entry" v-loading="pageLoading">
+    <el-card shadow="never">
+      <header class="entry-header">
+        <div class="entry-heading">
+          <span class="entry-symbol" aria-hidden="true">
+            <el-icon><Box v-if="isInbound" /><Van v-else /></el-icon>
+          </span>
+          <h1>{{ editId ? '编辑' : '新增' }}{{ bizLabel }}</h1>
+          <span v-if="docNo" class="entry-doc-no">{{ docNo }}</span>
+          <el-button link size="small" :icon="Back" @click="goBack">返回列表</el-button>
         </div>
-        <div>
+        <div class="entry-actions">
           <el-button size="small" @click="goBack">取消</el-button>
-          <el-button size="small" type="primary" :loading="saving" :disabled="!!notOwnerTip" @click="onSave">保存草稿</el-button>
+          <el-button size="small" type="primary" :icon="DocumentChecked" :loading="saving" :disabled="!!notOwnerTip" @click="onSave">保存草稿</el-button>
         </div>
-      </div>
+      </header>
       <!-- 不是自己制的草稿：只读（服务端另有硬校验） -->
       <el-alert v-if="notOwnerTip" type="error" :closable="false" show-icon class="owner-alert" :title="notOwnerTip" />
+      <el-alert v-if="notice" :title="notice" type="warning" show-icon :closable="false" class="freeze-notice" />
 
-      <el-form ref="formRef" :model="form" :rules="rules" label-width="90px" size="small">
-        <el-row :gutter="16">
-          <el-col :xs="24" :sm="12" :md="6">
-            <el-form-item label="业务类型">
-              <el-tag :type="tagTypeOf(FINISHED_BIZ_TYPE_OPTIONS, form.bizType)">{{ bizLabel }}</el-tag>
-            </el-form-item>
-          </el-col>
-          <el-col :xs="24" :sm="12" :md="6">
-            <el-form-item label="单据日期" prop="docDate">
-              <el-date-picker
-                v-model="form.docDate" type="date" value-format="YYYY-MM-DD"
-                :disabled-date="disableFutureBusinessDate" :clearable="false" style="width: 100%"
-              />
-            </el-form-item>
-          </el-col>
-          <el-col v-if="isInbound" :xs="24" :sm="12" :md="6">
-            <!-- 展示名 2026-08-13 由「班组」改为「车间」，字段仍是 workTeam（命名稳定性约定）；
-                 选项走 assembly_workshop 字典（装一~装九），历史自由文本值原样回显 -->
-            <el-form-item label="车间">
-              <el-select v-model="form.workTeam" clearable placeholder="选填，供追溯" style="width: 100%">
-                <el-option v-for="o in workshopDict" :key="o.value" :label="o.label" :value="o.value" />
-              </el-select>
-            </el-form-item>
-          </el-col>
-          <el-col :xs="24" :md="12">
-            <el-form-item label="备注">
-              <el-input v-model="form.remark" />
-            </el-form-item>
-          </el-col>
-        </el-row>
+      <el-form ref="formRef" :model="form" :rules="rules" size="small" class="entry-fields" @submit.prevent>
+        <el-form-item label="单据日期" prop="docDate">
+          <el-date-picker v-model="form.docDate" type="date" value-format="YYYY-MM-DD"
+            :disabled-date="disableFutureBusinessDate" :clearable="false" />
+        </el-form-item>
+        <el-form-item v-if="isInbound" label="车间">
+          <el-select v-model="form.workTeam" clearable placeholder="选择车间（选填）">
+            <el-option v-for="o in workshopDict" :key="o.value" :label="o.label" :value="o.value" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="备注" class="entry-remark">
+          <el-input v-model="form.remark" placeholder="填写本单备注（选填）" />
+        </el-form-item>
+      </el-form>
+    </el-card>
 
-        <el-alert
-          v-if="isSaleOutbound"
-          class="outbound-guide"
-          type="info"
-          :closable="false"
-          show-icon
-          title="销售出库单就是本次实际送货：可按订单号筛选，只勾选本次发货的产品；“本次发货数”需逐行填写，不会自动带出当前结存。保存后送货单只打印本单明细，剩余数量请下次新建销售出库单继续发货。卡口产品按左、右分别填写。"
-        />
-
-        <div class="section-title">
-          出入库明细
-          <el-button size="small" type="primary" plain :icon="Plus" class="ml12" @click="openPicker">添加产品</el-button>
-          <span class="sec-sum">合计 <b>{{ totalQty }}</b> 支</span>
+    <el-card shadow="never">
+      <div class="detail-toolbar">
+        <h2>{{ isInbound ? '入库明细' : '出库明细' }}</h2>
+        <el-button size="small" type="primary" plain :icon="Plus" @click="openPicker">添加产品</el-button>
+        <div class="detail-totals">
+          <span>{{ form.items.length }} 行</span>
+          <span>合计 <strong>{{ totalQty.toLocaleString('zh-CN') }}</strong> 支</span>
         </div>
-
-        <el-table :data="form.items" border stripe size="small" empty-text="请点击「添加产品」选择要出入库的产品">
-          <el-table-column type="index" label="#" width="46" align="center" />
+      </div>
+      <p v-if="isSaleOutbound" class="outbound-guide">
+        <el-icon aria-hidden="true"><InfoFilled /></el-icon>
+        <span>按订单号筛选本次发货产品，逐行填写实际发货数，卡口产品分左、右填写。送货单仅打印本单明细，余量下次另开单。</span>
+      </p>
+      <div v-if="!form.items.length" class="detail-empty">
+        <el-icon aria-hidden="true"><Box /></el-icon>
+        <span>点击「添加产品」选择本次{{ isInbound ? '入库' : '发货' }}的订单产品</span>
+      </div>
+      <template v-else>
+        <el-table :data="form.items" border stripe size="small">
+          <el-table-column type="index" label="序号" width="46" align="center" />
           <el-table-column label="订单号" prop="orderNo" width="116" show-overflow-tooltip />
           <el-table-column label="生产单号" prop="productionNo" width="92" show-overflow-tooltip />
           <el-table-column label="产品代码" width="90" show-overflow-tooltip>
@@ -71,23 +63,10 @@
           <el-table-column label="产品名称" min-width="108" show-overflow-tooltip>
             <template #default="{ row }">{{ row.productName || '—' }}</template>
           </el-table-column>
-          <el-table-column label="组类型" width="110" align="center" show-overflow-tooltip>
+          <el-table-column label="组类型" width="74" align="center" show-overflow-tooltip>
             <template #default="{ row }">{{ groupTypeText(row) }}</template>
           </el-table-column>
           <el-table-column label="规格" prop="dimensionText" width="72" align="center" />
-          <el-table-column label="表面处理" width="76" align="center">
-            <template #default="{ row }">
-              <color-tag v-if="row.surfaceType" :seed="row.surfaceType">{{ surfaceLabel(row.surfaceType) }}</color-tag>
-              <span v-else>—</span>
-            </template>
-          </el-table-column>
-          <!-- 「颜色」是可停用的业务字段（§5.7），停用时整列不显示 -->
-          <el-table-column v-if="colorEnabled" label="颜色" width="60" align="center">
-            <template #default="{ row }">
-              <color-tag v-if="row.color" :seed="row.color">{{ row.color }}</color-tag>
-              <span v-else>—</span>
-            </template>
-          </el-table-column>
           <el-table-column label="边别" width="54" align="center">
             <template #default="{ row }">
               <color-tag v-if="row.side" :seed="row.side">{{ sideLabel(row.side) }}</color-tag>
@@ -99,28 +78,38 @@
               <span :class="row.limit > 0 ? 'lim-ok' : 'lim-zero'">{{ row.limit }}</span>
             </template>
           </el-table-column>
-          <el-table-column v-if="isSaleOutbound" label="订单应发(支)" width="110" align="center">
-            <template #default="{ row }">{{ row.orderedQty }}</template>
-          </el-table-column>
-          <el-table-column v-if="isSaleOutbound" label="累计出库(支)" width="110" align="center">
-            <template #default="{ row }">{{ row.outboundQty }}</template>
-          </el-table-column>
-          <el-table-column v-if="isSaleOutbound" label="发货欠数(支)" width="110" align="center">
-            <template #default="{ row }">
-              <span :class="row.deliveryOwed > 0 ? 'lim-ok' : 'lim-zero'">{{ row.deliveryOwed }}</span>
-            </template>
-          </el-table-column>
-          <el-table-column :label="isSaleOutbound ? '本次发货(支)' : '数量(支)'" :width="isSaleOutbound ? 160 : 130" align="center">
+          <el-table-column :label="isSaleOutbound ? '本次发货(支)' : '本次入库(支)'" :width="isSaleOutbound ? 156 : 118"
+            label-class-name="quantity-heading" align="center">
             <template #default="{ row }">
               <div v-if="isSaleOutbound" class="shipment-qty">
                 <el-input-number v-model="row.quantity" :min="1" :precision="0" :step="1" :controls="false" style="width: 100%" />
                 <span class="shipment-qty__reference" :class="shipmentQtyReferenceClass(row)">
-                  {{ shipmentQtyReferenceText(row) }} · 库存 {{ row.limit }} 支
-                  <template v-if="row.quantity && row.quantity > row.limit"> · 超库存，无法确认</template>
-                  <template v-else-if="row.quantity && row.quantity > row.deliveryOwed"> · 超待发，请核对</template>
+                  <span>{{ shipmentQtyReferenceText(row) }}</span>
+                  <span>库存 {{ row.limit }} 支</span>
+                  <span v-if="row.quantity && row.quantity > row.limit">超库存，无法确认</span>
+                  <span v-else-if="row.quantity && row.quantity > row.deliveryOwed">超待发，请核对</span>
                 </span>
               </div>
               <el-input-number v-else v-model="row.quantity" :min="1" :precision="0" :step="1" :controls="false" style="width: 100%" />
+            </template>
+          </el-table-column>
+          <el-table-column v-if="isSaleOutbound" label="订单应发(支)" width="90" align="center" prop="orderedQty" />
+          <el-table-column v-if="isSaleOutbound" label="累计出库(支)" width="90" align="center" prop="outboundQty" />
+          <el-table-column v-if="isSaleOutbound" label="发货欠数(支)" width="90" align="center">
+            <template #default="{ row }">
+              <span :class="row.deliveryOwed > 0 ? 'lim-ok' : 'lim-zero'">{{ row.deliveryOwed }}</span>
+            </template>
+          </el-table-column>
+          <el-table-column label="表面处理" width="76" align="center">
+            <template #default="{ row }">
+              <color-tag v-if="row.surfaceType" :seed="row.surfaceType">{{ surfaceLabel(row.surfaceType) }}</color-tag>
+              <span v-else>—</span>
+            </template>
+          </el-table-column>
+          <el-table-column v-if="colorEnabled" label="颜色" width="60" align="center">
+            <template #default="{ row }">
+              <color-tag v-if="row.color" :seed="row.color">{{ row.color }}</color-tag>
+              <span v-else>—</span>
             </template>
           </el-table-column>
           <el-table-column label="备注" min-width="120">
@@ -143,7 +132,7 @@
           以下行本次发货数超过订单待发数，请核对；该提醒不拦截合理超发，库存充足时仍可保存并确认：
           {{ overOrderRows.map((r) => `${r.productModel}${r.side ? ` ${sideLabel(r.side)}边` : ''}（${r.quantity} > ${r.deliveryOwed}）`).join('；') }}
         </div>
-      </el-form>
+      </template>
     </el-card>
 
     <!-- 产品选择器：按边别展开成可选行（成品是装配产出的整套滑轨，锚订单产品行） -->
@@ -327,7 +316,7 @@ import { useCustomerDisplay } from '@/composables/useCustomerDisplay';
 import { computed, nextTick, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage, type FormInstance, type FormRules } from 'element-plus';
-import { Back, Plus, Delete, Search, WarningFilled } from '@element-plus/icons-vue';
+import { Back, Box, Delete, DocumentChecked, InfoFilled, Plus, Search, Van, WarningFilled } from '@element-plus/icons-vue';
 import {
   getFinishedDocDetail,
   getStockGroupOptions,
@@ -338,7 +327,6 @@ import {
   FINISHED_BIZ_TYPE,
   FINISHED_BIZ_TYPE_OPTIONS,
   labelOf,
-  tagTypeOf,
   sideLabel,
   productGroupTypeLabel,
   parseProductTypes,
@@ -355,8 +343,10 @@ import ColorTag from '@/components/ColorTag.vue';
 import { businessToday, disableFutureBusinessDate } from '@/utils/date';
 import { newCreateRequestId } from '@/utils/idempotency';
 import { useDefaultDateRange } from '@/composables/useDefaultDateRange';
+import { useFinishedStockFreeze } from './useFinishedStockFreeze';
 
 const { displayCustomer, customerNameHidden } = useCustomerDisplay();
+const { notice } = useFinishedStockFreeze();
 
 const route = useRoute();
 const router = useRouter();
@@ -942,23 +932,104 @@ export default { name: 'FinishedStockForm' };
 </script>
 
 <style scoped lang="scss">
-.owner-alert { margin: 10px 0 4px; }
-.form-header {
-  display: flex; align-items: center; justify-content: space-between;
-  padding-bottom: 14px; margin-bottom: 4px;
+.stock-entry { container-type: inline-size; }
+.entry-header, .entry-heading, .entry-actions, .detail-toolbar, .detail-totals {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.entry-header {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding-bottom: 14px;
   border-bottom: 1px solid var(--el-border-color-lighter);
-  .form-title { display: flex; align-items: center; gap: 12px; }
-  .title-text { font-size: 16px; font-weight: 600; }
-  .title-sub { color: var(--el-text-color-secondary); font-size: 13px; }
 }
-.section-title {
-  display: flex; align-items: center;
-  font-size: 14px; font-weight: 600; margin: 16px 0 12px;
-  padding-left: 8px; border-left: 3px solid var(--el-color-primary);
-  .ml12 { margin-left: 12px; }
-  .sec-sum { margin-left: auto; font-weight: 400; font-size: 13px; color: var(--el-text-color-secondary); }
+.entry-heading {
+  min-width: 0;
+  flex-wrap: wrap;
+  h1 { margin: 0; font-size: 18px; line-height: 1.4; color: var(--el-text-color-primary); }
 }
-.outbound-guide { margin-top: 14px; }
+.entry-symbol {
+  display: grid;
+  place-items: center;
+  width: 34px;
+  height: 34px;
+  border-radius: 7px;
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary);
+  font-size: 20px;
+}
+.entry-doc-no { font-size: 13px; color: var(--el-text-color-regular); }
+.entry-actions { margin-left: auto; }
+.entry-actions .el-button + .el-button { margin-left: 0; }
+.owner-alert, .freeze-notice { margin-top: 12px; --el-alert-title-font-size: 12px; }
+.entry-fields {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  gap: 14px 24px;
+  margin-top: 16px;
+  :deep(.el-form-item) { flex: 0 1 215px; min-width: 0; margin: 0; }
+  :deep(.el-form-item__content) { min-width: 0; }
+  :deep(.el-date-editor), :deep(.el-select) { width: 100%; }
+  .entry-remark { flex: 1 1 240px; max-width: 640px; }
+}
+.detail-toolbar {
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+  h2 {
+    margin: 0;
+    padding-left: 9px;
+    border-left: 3px solid var(--el-color-primary);
+    color: var(--el-text-color-primary);
+    font-size: 15px;
+    line-height: 1.2;
+  }
+}
+.detail-totals {
+  margin-left: auto;
+  color: var(--el-text-color-regular);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  span + span { border-left: 1px solid var(--el-border-color); padding-left: 10px; }
+  strong { color: var(--el-text-color-primary); font-size: 16px; }
+}
+.outbound-guide {
+  display: flex;
+  align-items: baseline;
+  gap: 7px;
+  margin: 0 0 12px;
+  padding: 6px 10px;
+  border-radius: 4px;
+  background: var(--el-fill-color-light);
+  color: var(--el-text-color-regular);
+  font-size: 12px;
+  line-height: 1.6;
+  .el-icon { flex: none; align-self: flex-start; margin-top: 3px; color: var(--el-text-color-secondary); }
+}
+.detail-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 22px 12px;
+  border: 1px dashed var(--el-border-color);
+  border-radius: 5px;
+  background: var(--el-fill-color-lighter);
+  color: var(--el-text-color-regular);
+  text-align: center;
+  font-size: 13px;
+  .el-icon { font-size: 23px; color: var(--el-text-color-secondary); }
+}
+:deep(th.quantity-heading) { color: var(--el-color-primary); }
+@container (max-width: 680px) {
+  .entry-fields {
+    gap: 12px;
+    :deep(.el-form-item) { flex: 1 1 190px; }
+    .entry-remark { flex-basis: 100%; max-width: none; }
+    :deep(.el-form-item__label) { width: 70px; justify-content: flex-end; }
+  }
+}
 .picker-filters {
   display: grid;
   /* 宽屏每行最多五个条件；剩余条件与操作区自然换到下一行。 */
@@ -1031,10 +1102,14 @@ export default { name: 'FinishedStockForm' };
   text-align: left;
 }
 .shipment-qty__reference {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 8px;
   color: var(--el-text-color-secondary);
   font-size: 12px;
   line-height: 1.25;
-  white-space: nowrap;
+  white-space: normal;
+  overflow-wrap: anywhere;
   &.is-ok { color: var(--el-color-success); }
   &.is-warning { color: var(--el-color-warning); font-weight: 600; }
   &.is-danger { color: var(--el-color-danger); font-weight: 600; }

@@ -293,7 +293,7 @@ export interface SystemConfig {
   defaultDateFilterEnabled: number;
   /** 英寸换算系数：1 英寸 = N mm（缺省 25，我司口径）；不重算已落库的 mm */
   inchToMm: number;
-  /** 规格默认查看单位：mm / inch（三张汇总页初始视图 + 两个导出的规格列） */
+  /** 规格默认查看单位：mm / inch（列表初始视图及相关导出的规格列） */
   dimensionViewUnit: string;
   /** 送货单全局默认模板编码（客户资料未单独绑定模板时才用它） */
   deliveryTemplateDefault: string;
@@ -342,7 +342,7 @@ export interface FeatureFlags {
    * 已落库的 mm 不重算。
    */
   inchToMm: number;
-  /** 规格默认查看单位：三张汇总页的初始视图与两个导出的规格列都看它 */
+  /** 规格默认查看单位，用于列表初始视图及相关导出的规格列 */
   dimensionViewUnit: 'mm' | 'inch';
   /**
    * 送货单默认模板编码（**非布尔项**）：客户资料未单独绑定模板时用它。

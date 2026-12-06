@@ -4,6 +4,8 @@ export const DULL_STOCK_FLOW_TYPE = {
   PRODUCTION_ISSUE: 'production_issue',
   PRODUCTION_INBOUND: 'production_inbound',
   SHIPMENT: 'shipment',
+  STOCKTAKE_GAIN: 'stocktake_gain',
+  STOCKTAKE_LOSS: 'stocktake_loss',
 } as const;
 
 export type DullStockFlowType =
@@ -18,6 +20,8 @@ export const DULL_STOCK_FLOW_TYPE_OPTIONS: Array<{
   { value: DULL_STOCK_FLOW_TYPE.PRODUCTION_ISSUE, label: '生产领料', direction: -1 },
   { value: DULL_STOCK_FLOW_TYPE.PRODUCTION_INBOUND, label: '生产入库', direction: 1 },
   { value: DULL_STOCK_FLOW_TYPE.SHIPMENT, label: '出货', direction: -1 },
+  { value: DULL_STOCK_FLOW_TYPE.STOCKTAKE_GAIN, label: '盘盈调整', direction: 1 },
+  { value: DULL_STOCK_FLOW_TYPE.STOCKTAKE_LOSS, label: '盘亏调整', direction: -1 },
 ];
 
 export function dullStockFlowDirection(type: string): 1 | -1 | 0 {

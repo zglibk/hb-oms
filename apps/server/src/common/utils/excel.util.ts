@@ -66,6 +66,8 @@ export interface StyleSheetOptions {
   stripeColor?: string;
   /** 自动列宽，默认 true */
   autoWidth?: boolean;
+  /** 表头与数据行自动换行，并由 Excel 按内容决定行高 */
+  autoRowHeight?: boolean;
   /** 自动列宽的下限 / 上限（字符数），默认 8 / 50 */
   minWidth?: number;
   maxWidth?: number;
@@ -99,6 +101,7 @@ export function styleSheet(ws: ExcelJS.Worksheet, opts: StyleSheetOptions = {}):
 
   ws.eachRow({ includeEmpty: false }, (row, rowNumber) => {
     const isHeader = headerRow > 0 && rowNumber === headerRow;
+    const autoHeight = opts.autoRowHeight === true && rowNumber >= headerRow;
     // 数据行从 headerRow+1 起算，第 1、3、5… 条数据填灰（与表头之间留一条白，视觉上更分得开）
     const isStripe = stripe && headerRow > 0 && !isHeader && (rowNumber - headerRow) % 2 === 0;
 
@@ -110,7 +113,7 @@ export function styleSheet(ws: ExcelJS.Worksheet, opts: StyleSheetOptions = {}):
       cell.alignment = {
         vertical: 'middle',
         horizontal: isHeader || center.has(c) ? 'center' : 'left',
-        wrapText: false,
+        wrapText: autoHeight,
       };
       if (isHeader) {
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLOR_HEADER } };
@@ -121,7 +124,7 @@ export function styleSheet(ws: ExcelJS.Worksheet, opts: StyleSheetOptions = {}):
       const w = displayWidth(cellText(cell.value));
       if (w > widest[c]) widest[c] = w;
     }
-    row.height = 18;
+    if (!autoHeight) row.height = 18;
   });
 
   if (autoWidth) {

@@ -43,6 +43,7 @@ import {
   businessToday,
 } from '../../common/utils/date-range.util';
 import { IdempotencyService } from '../../common/services/idempotency.service';
+import { InventoryEventsService } from '../../common/services/inventory-events.service';
 import { OrderReferenceLockService } from '../../common/services/order-reference-lock.service';
 
 /** 装配管理列表行：按**订单产品行**一行，附该产品的装配进度聚合 */
@@ -113,6 +114,7 @@ export class AssemblyService {
     private readonly ownership: RecordOwnershipService,
     private readonly idempotency: IdempotencyService,
     private readonly orderReferenceLock: OrderReferenceLockService,
+    private readonly inventory: InventoryEventsService,
   ) {}
 
   /* ==================== 查询 ==================== */
@@ -379,6 +381,7 @@ export class AssemblyService {
       payload,
       isolation: 'READ COMMITTED',
       work: async (mgr) => {
+      await this.assertAssemblyWritable(mgr);
       await this.orderReferenceLock.lockByProductIds(mgr, [dto.orderProductId]);
       const snap = await this.productSnapshot.loadOne(mgr, dto.orderProductId);
       if (!snap) throw new BadRequestException('订单产品不存在，或所属订单已作废');
@@ -431,6 +434,7 @@ export class AssemblyService {
    */
   async updateBatch(id: number, dto: UpdateAssemblyBatchDto, user: CurrentUserPayload) {
     return this.dataSource.transaction(async (mgr) => {
+      await this.assertAssemblyWritable(mgr);
       const pre = await mgr.getRepository(AssemblyBatch).findOne({ where: { id } });
       if (!pre) throw new NotFoundException('装配批次不存在');
       // 只许创建人与装配主管角色（受数据范围约束，管理员与超级管理员均不例外）
@@ -471,6 +475,7 @@ export class AssemblyService {
    */
   async removeBatch(id: number, user: CurrentUserPayload) {
     return this.dataSource.transaction(async (mgr) => {
+      await this.assertAssemblyWritable(mgr);
       const pre = await mgr.getRepository(AssemblyBatch).findOne({ where: { id } });
       if (!pre) throw new NotFoundException('装配批次不存在');
       await this.ownership.assertCanModify('assembly', pre, user, '删除');
@@ -494,6 +499,11 @@ export class AssemblyService {
    * 闸门复核：可入库量不得为负（§7.14）。
    * 调用前上层已在同事务内对该产品行批次行加锁，此处 lock=false 不重复加锁。
    */
+  private async assertAssemblyWritable(manager: EntityManager) {
+    await this.inventory.lock(manager, ['assembly']);
+    await this.inventory.assertNoShutdown(manager);
+  }
+
   private async assertQuotaNonNegative(
     mgr: EntityManager,
     orderProductId: number,

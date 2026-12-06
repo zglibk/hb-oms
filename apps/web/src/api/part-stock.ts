@@ -60,6 +60,10 @@ export interface PartStockSummary {
 
 /** 调整入参：7 维定位 + delta + 原因（余量的唯一写通道） */
 export interface AdjustPartStockPayload {
+  occurredAt?: string;
+  physical?: boolean;
+  lateVersion?: string;
+  requestId?: string;
   partType: string;
   side?: string;
   itemNo: string;
@@ -109,3 +113,6 @@ export const importPartStock = (file: File) => {
     headers: { 'Content-Type': 'multipart/form-data' },
   });
 };
+
+export const previewPartStockAdjustment = (data: AdjustPartStockPayload) =>
+  request.post<unknown, import('./finished-stock').LateMovementPreview>('/api/part-stock/adjust-preview', data);

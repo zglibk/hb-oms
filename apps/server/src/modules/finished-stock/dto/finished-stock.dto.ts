@@ -90,7 +90,14 @@ export class CreateFinishedDocDto {
 export class UpdateFinishedDocDto extends OmitType(CreateFinishedDocDto, ['createRequestId'] as const) {}
 
 /** 红字冲销：可整单冲销，也可只冲部分明细行（按数量部分冲销） */
+export class ConfirmFinishedDocDto {
+  @IsOptional() @IsString() @MaxLength(19) occurredAt?: string;
+  @IsOptional() @IsString() @MaxLength(64) lateVersion?: string;
+  @IsOptional() @IsUUID() requestId?: string;
+}
+
 export class ReverseFinishedDocDto {
+  @IsOptional() @IsString() @MaxLength(64) lateVersion?: string;
   @IsUUID('4', { message: '页面版本已更新，请刷新页面后重试' })
   createRequestId: string;
 

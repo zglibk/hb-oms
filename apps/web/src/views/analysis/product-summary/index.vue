@@ -292,7 +292,7 @@
             <div class="tip-bar__left">
               <el-icon><InfoFilled /></el-icon>
               <span>
-                按<b>单据日期</b>统计：<b>期末结存 = 期初结存 + 期间入库 − 期间出库</b>；
+                按<b>单据日期</b>统计：<b>期末结存 = 期初结存 + 期间入库 − 期间出库 + 盘点净调整</b>；
                 红字冲销计入其<b>发生期间</b>（跨期冲销会让期间数出现负数，属正常）。
               </span>
             </div>
@@ -398,6 +398,9 @@
             </el-table-column>
             <el-table-column label="期间出库" width="78" align="center" class-name="col-key">
               <template #default="{ row }"><span :class="signClass(row.periodOut)">{{ row.periodOut }}</span></template>
+            </el-table-column>
+            <el-table-column label="盘点净调整" width="90" align="center">
+              <template #default="{ row }"><span :class="signClass(row.periodAdjustment)">{{ row.periodAdjustment }}</span></template>
             </el-table-column>
             <el-table-column label="期末结存" width="78" align="center" class-name="col-key">
               <template #default="{ row }"><span :class="signClass(row.periodEnd, 'num-info')">{{ row.periodEnd }}</span></template>
@@ -579,7 +582,7 @@ loadSummary();
 const pLoading = ref(false);
 const pList = ref<PeriodSummaryRow[]>([]);
 const pTotal = ref(0);
-const pSummary = ref({ kinds: 0, totalOpening: 0, totalIn: 0, totalOut: 0, totalEnd: 0 });
+const pSummary = ref({ kinds: 0, totalOpening: 0, totalIn: 0, totalOut: 0, totalAdjustment: 0, totalEnd: 0 });
 const pQuery = reactive({
   page: 1,
   pageSize: 10,

@@ -127,6 +127,7 @@ export interface PeriodSummaryRow {
   opening: number;
   periodIn: number;
   periodOut: number;
+  periodAdjustment: number;
   periodEnd: number;
   customerReferences?: Array<{ customerName: string | null; customerCode?: string | null }>;
   flows: PeriodFlowRow[];
@@ -154,6 +155,7 @@ export interface PeriodSummaryResult {
     totalOpening: number;
     totalIn: number;
     totalOut: number;
+    totalAdjustment: number;
     totalEnd: number;
   };
 }

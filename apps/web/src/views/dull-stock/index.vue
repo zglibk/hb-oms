@@ -1,5 +1,6 @@
 <template>
   <div class="page">
+    <StocktakePendingNotice ledger="dull" />
     <el-card shadow="never" class="filter-card">
       <el-form :inline="true" class="filter-bar" @submit.prevent="runKeywordSearch">
         <el-form-item label="关键字">
@@ -55,6 +56,7 @@
           领料 <b class="delta-out">{{ summary.periodProductionIssuePcs }}</b> 支，
           生产入库 <b class="delta-in">{{ summary.periodProductionInboundPcs }}</b> 支，
           出货 <b class="delta-out">{{ summary.periodShipmentPcs }}</b> 支
+          · 盘点净调整 <b>{{ summary.periodAdjustmentPcs }}</b> 支
         </span>
       </div>
     </el-card>
@@ -65,7 +67,7 @@
         <hint-tip class="tip">
           <el-icon><InfoFilled /></el-icon>
           已完结订单剩下的成品，<b>一条记录 = 一批货</b>。
-          <b>结存数 = 期初数 + 客退 + 生产入库 − 生产领料 − 出货</b>，变动只能靠「登记库存变动」产生，点行首箭头看日期与明细。
+          <b>结存数 = 期初数 + 客退 + 生产入库 − 生产领料 − 出货 + 盘点净调整</b>，点行首箭头看日期与明细。
           主列表按手工台账展示期初、四类变动数量与日期、结存；选择月份后切换为月度口径。
           “出货”送货单可从行末「更多 → 送货单」打印。
           客户和生产单号均为选填，无法确认来源时可以留空。
@@ -116,6 +118,7 @@
                         :icon="Printer" @click="openDeliveryNote(f)"
                       >送货单</el-button>
                       <el-button
+                        v-if="!f.flowType.startsWith('stocktake_')"
                         size="small" v-permission.disable="'dull-stock:stock'" link type="danger"
                         :icon="Delete" @click="onDeleteFlow(row, f)"
                       >删除</el-button>
@@ -198,6 +201,9 @@
           <el-table-column label="时间" width="92" align="center" show-overflow-tooltip>
             <template #default="{ row }"><span class="flow-dates">{{ row.periodShipmentDates || '—' }}</span></template>
           </el-table-column>
+        </el-table-column>
+        <el-table-column label="盘点净调整" width="100" align="center">
+          <template #default="{ row }">{{ row.periodAdjustmentQty || 0 }}</template>
         </el-table-column>
         <el-table-column :label="hasFlowDateRange ? '月末结存' : '结存数'" width="90" align="center">
           <template #default="{ row }">
@@ -402,7 +408,7 @@
         </el-row>
         <div v-if="editRow" class="preview" :class="{ bad: previewBalance < 0 }">
           结存数将变为：<b>{{ previewBalance }}</b> {{ unitLabel(form.unit) }}
-          （期初 {{ form.openingQty || 0 }} + 入库 {{ editRow.inboundQty }} − 出库 {{ editRow.outboundQty }}）
+          （期初 {{ form.openingQty || 0 }} + 入库 {{ editRow.inboundQty }} − 出库 {{ editRow.outboundQty }} + 盘点调整 {{ editRow.balanceQty - editRow.openingQty - editRow.inboundQty + editRow.outboundQty }}）
           {{ previewBalance < 0 ? '——为负，将被拒绝' : '' }}
         </div>
       </el-form>
@@ -423,14 +429,14 @@
         <el-form-item label="业务类型" prop="flowType">
           <el-select v-model="flowForm.flowType" style="width: 100%">
             <el-option
-              v-for="o in DULL_STOCK_FLOW_TYPE_OPTIONS"
+              v-for="o in DULL_STOCK_FLOW_TYPE_OPTIONS.filter((option) => !option.value.startsWith('stocktake_'))"
               :key="o.value" :label="o.label" :value="o.value"
             />
           </el-select>
         </el-form-item>
-        <el-form-item label="发生日期" prop="flowDate">
+        <el-form-item label="发生时间" prop="occurredAt">
           <el-date-picker
-            v-model="flowForm.flowDate" type="date" value-format="YYYY-MM-DD"
+            v-model="flowForm.occurredAt" type="datetime" value-format="YYYY-MM-DD HH:mm:ss"
             :disabled-date="disableFutureBusinessDate" :clearable="false" style="width: 100%"
           />
         </el-form-item>
@@ -475,6 +481,8 @@
 </template>
 
 <script setup lang="ts">
+import { formatDateTime } from '@/utils/date';
+import { newCreateRequestId } from '@/utils/idempotency';
 import { computed, nextTick, onActivated, reactive, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox, type FormInstance, type FormRules } from 'element-plus';
@@ -489,7 +497,9 @@ import {
   updateDullStock,
   deleteDullStock,
   createDullStockFlow,
+  previewDullStockFlow,
   deleteDullStockFlow,
+  previewDullStockFlowRemoval,
   downloadDullStockExport,
   downloadDullStockTemplate,
   importDullStock,
@@ -519,6 +529,7 @@ import { loadDict } from '@/composables/useDict';
 import { useFeatureFlags } from '@/composables/useFeatureFlags';
 import { disableFutureBusinessDate, formatBusinessDate } from '@/utils/date';
 import AppTable from '@/components/AppTable.vue';
+import StocktakePendingNotice from '@/views/stocktake/StocktakePendingNotice.vue';
 import AppPagination from '@/components/AppPagination.vue';
 import AppActions from '@/components/AppActions.vue';
 import ColorTag from '@/components/ColorTag.vue';
@@ -556,6 +567,7 @@ const summary = ref({
   periodProductionIssuePcs: 0,
   periodProductionInboundPcs: 0,
   periodShipmentPcs: 0,
+  periodAdjustmentPcs: 0,
 });
 const flowMonth = ref('');
 const query = reactive({
@@ -707,7 +719,14 @@ async function onDeleteFlow(row: DullStockRow, flow: DullStockFlowRow) {
     '删除库存变动流水',
     { type: 'warning' },
   );
-  const res = await deleteDullStockFlow(flow.id);
+  const late = await previewDullStockFlowRemoval(flow.id);
+  if (late.rows.length) {
+    try {
+      await ElMessageBox.confirm(late.rows.map((entry) => `${entry.docNo} 第 ${entry.lineId} 行，盘点净更正 ${entry.delta}`).join('\n'),
+        '确认更正流水与盘点净差', { type: 'warning' });
+    } catch { return; }
+  }
+  const res = await deleteDullStockFlow(flow.id, late.version);
   ElMessage.success(`已删除，当前结存 ${res.balanceQty} ${unitLabel(row.unit)}`);
   await loadFlows(row.id);
   load();
@@ -807,7 +826,7 @@ watch(sideEnabled, (on) => {
 
 const previewBalance = computed(() =>
   editRow.value
-    ? (form.openingQty || 0) + editRow.value.inboundQty - editRow.value.outboundQty
+    ? (form.openingQty || 0) + editRow.value.balanceQty - editRow.value.openingQty
     : form.openingQty || 0,
 );
 
@@ -906,7 +925,7 @@ const flowFormRef = ref<FormInstance>();
 const flowForm = reactive({
   flowType: DULL_STOCK_FLOW_TYPE.CUSTOMER_RETURN as string,
   quantity: 1,
-  flowDate: today(),
+  occurredAt: formatDateTime(new Date()),
   reason: '',
   remark: '',
 });
@@ -914,7 +933,7 @@ const flowForm = reactive({
 const flowRules: FormRules = {
   flowType: [{ required: true, message: '请选择业务类型', trigger: 'change' }],
   quantity: [{ required: true, message: '请填写数量', trigger: 'blur' }],
-  flowDate: [{ required: true, message: '请选择发生日期', trigger: 'change' }],
+  occurredAt: [{ required: true, message: '请选择发生日期', trigger: 'change' }],
 };
 
 const previewFlowBalance = computed(() => {
@@ -927,7 +946,7 @@ function openFlow(row: DullStockRow) {
   flowRow.value = row;
   flowForm.flowType = DULL_STOCK_FLOW_TYPE.CUSTOMER_RETURN;
   flowForm.quantity = 1;
-  flowForm.flowDate = today();
+  flowForm.occurredAt = formatDateTime(new Date());
   flowForm.reason = '';
   flowForm.remark = '';
   flowVisible.value = true;
@@ -938,13 +957,25 @@ async function onSubmitFlow() {
   if (!flowRow.value) return;
   saving.value = true;
   try {
-    const res = await createDullStockFlow(flowRow.value.id, {
+    const payload = {
       flowType: flowForm.flowType,
       quantity: flowForm.quantity,
-      flowDate: flowForm.flowDate,
+      flowDate: flowForm.occurredAt.slice(0, 10),
+      occurredAt: flowForm.occurredAt,
       reason: flowForm.reason.trim() || undefined,
       remark: flowForm.remark || undefined,
-    });
+      requestId: newCreateRequestId(),
+    };
+    const late = await previewDullStockFlow(flowRow.value.id, payload);
+    if (late.rows.length) {
+      try {
+        await ElMessageBox.confirm(
+          late.rows.map((row) => `${row.docNo} 第 ${row.lineId} 行，盘点净更正 ${row.delta}`).join('\n'),
+          '确认补单与盘点更正', { type: 'warning' },
+        );
+      } catch { return; }
+    }
+    const res = await createDullStockFlow(flowRow.value.id, { ...payload, lateVersion: late.version });
     ElMessage.success(`已登记，当前结存 ${res.balanceQty} ${unitLabel(flowRow.value.unit)}`);
     flowVisible.value = false;
     dropFlowCache(flowRow.value.id);

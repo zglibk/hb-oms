@@ -5,7 +5,7 @@ import { useFeatureFlags } from './useFeatureFlags';
 type ViewUnit = typeof DIMENSION_UNIT.MM | typeof DIMENSION_UNIT.INCH;
 
 /**
- * 规格查看单位（mm / 寸）——首页、订单跟踪台账、订单管理三页共用。
+ * 规格查看单位（mm / 寸）——各业务列表共用。
  *
  * 三页原先各写一份「ref + 列标题 computed + 格式化函数」，2026-08-14 加「默认单位」
  * 配置时就成了第三处重复，按 §4.4 抽到这里。
@@ -23,6 +23,8 @@ export function useDimensionView(): {
   viewUnit: WritableComputedRef<ViewUnit>;
   /** 列标题：规格(mm) / 规格(寸) */
   colLabel: ComputedRef<string>;
+  /** 表头开关，切换本表的规格查看单位 */
+  toggle: () => void;
   /** mm 数值 → 当前单位的展示文本；空值给「—」 */
   text: (mm: number | null | undefined) => string;
 } {
@@ -48,6 +50,9 @@ export function useDimensionView(): {
     colLabel: computed(() =>
       current.value === DIMENSION_UNIT.INCH ? '规格(寸)' : '规格(mm)',
     ),
+    toggle: () => {
+      viewUnit.value = viewUnit.value === DIMENSION_UNIT.INCH ? DIMENSION_UNIT.MM : DIMENSION_UNIT.INCH;
+    },
     text: (mm) => formatDimensionView(mm, current.value, inchToMm.value) || '—',
   };
 }

@@ -47,13 +47,14 @@ const items = computed<Crumb[]>(() => {
   if (path === '/home') return result;
 
   const found = findMenuPath(userStore.menus, path);
-  if (found) {
-    for (const m of found) result.push({ title: m.name, path: m.path || undefined });
-  } else {
-    // 菜单树未命中（如详情页），回退到路由标题
-    const title = (route.meta.title as string) || '';
-    if (title) result.push({ title });
+  // 详情等非菜单页复用侧栏高亮路径，沿所属菜单补全层级。
+  const parentPath = route.meta.activeMenu;
+  const trail = found ?? (parentPath && parentPath !== '/home' ? findMenuPath(userStore.menus, parentPath) : null);
+  for (const m of trail ?? []) {
+    // 动态路由只注册有页面组件的菜单，分组路径只用于标识目录。
+    result.push({ title: m.name, path: m.component && m.path ? m.path : undefined });
   }
+  if (!found && route.meta.title) result.push({ title: route.meta.title });
   return result;
 });
 </script>

@@ -26,3 +26,5 @@ export * from './ui-config';
 export * from './dull-stock';
 export * from './customer-display';
 export * from './business-cleanup';
+
+export * from './stocktake';

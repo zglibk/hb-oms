@@ -88,6 +88,12 @@ export class PartStockController {
    * 手工调整 / 期初录入 —— **余量的唯一写入口**。
    * 没有「直接设置余量」的接口：§4.6 要求不直接改数无痕，一切变动带 delta + 原因走流水。
    */
+  @Post('adjust-preview')
+  @RequirePermissions('part-stock:adjust')
+  adjustPreview(@Body() dto: AdjustPartStockDto) {
+    return this.service.adjustPreview(dto);
+  }
+
   @Post('adjust')
   @RequirePermissions('part-stock:adjust')
   @OperationLog('部件台账', '调整余量')

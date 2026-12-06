@@ -1,5 +1,6 @@
 <template>
   <div class="page">
+    <StocktakePendingNotice ledger="finished" />
     <el-card shadow="never" class="filter-card">
       <el-form :inline="true" class="filter-bar" @submit.prevent="runKeywordSearch">
         <el-form-item label="关键字">
@@ -138,6 +139,7 @@ import { useFeatureFlags } from '@/composables/useFeatureFlags';
 import { useExcelExport } from '@/composables/useExcelExport';
 import { useDebouncedSearch } from '@/composables/useDebouncedSearch';
 import AppTable from '@/components/AppTable.vue';
+import StocktakePendingNotice from '@/views/stocktake/StocktakePendingNotice.vue';
 import AppPagination from '@/components/AppPagination.vue';
 import ImportDialog from '@/components/ImportDialog.vue';
 import ColorTag from '@/components/ColorTag.vue';

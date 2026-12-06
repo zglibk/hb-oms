@@ -58,9 +58,9 @@ async function main() {
     [CONFIRMED],
   );
 
-  const manual = new Map<number, { inQty: number; outQty: number; inboundOnly: number }>();
+  const manual = new Map<number, { inQty: number; outQty: number; inboundOnly: number; adjustment: number }>();
   const bump = (gid: number) => {
-    if (!manual.has(gid)) manual.set(gid, { inQty: 0, outQty: 0, inboundOnly: 0 });
+    if (!manual.has(gid)) manual.set(gid, { inQty: 0, outQty: 0, inboundOnly: 0, adjustment: 0 });
     return manual.get(gid)!;
   };
   for (const r of docRows) {
@@ -76,6 +76,8 @@ async function main() {
       if (family === BIZ.INBOUND) m.inboundOnly += dir * qty;
     } else if (family === BIZ.OUTBOUND) {
       m.outQty += -dir * qty;
+    } else if (family === 'stocktake_gain' || family === 'stocktake_loss') {
+      m.adjustment += dir * qty;
     }
   }
 
@@ -105,14 +107,14 @@ async function main() {
   let checkedGroups = 0;
   for (const g of groups) {
     const gid = Number(g.gid);
-    const m = manual.get(gid);
-    if (!m || (m.inQty === 0 && m.outQty === 0)) continue;
+    const m = manual.get(gid) ?? { inQty: 0, outQty: 0, adjustment: 0 };
+    if (!manual.has(gid) && !balMap.has(gid)) continue;
     checkedGroups++;
     const stock = balMap.get(gid) ?? 0;
-    // 库存数必须等于「完成数 − 出库数」：余额表与单据流水两条路径自洽
+    // 库存数必须等于「完成数 − 出库数 + 盘点调整」：余额表与已确认单据流水自洽
     check(
-      stock === m.inQty - m.outQty,
-      `产品 ${gid}（${g.model}）库存数自洽：余额表 ${stock} = 完成 ${m.inQty} − 出库 ${m.outQty}`,
+      stock === m.inQty - m.outQty + m.adjustment,
+      `产品 ${gid}（${g.model}）库存数自洽：余额表 ${stock} = 完成 ${m.inQty} − 出库 ${m.outQty} + 盘点 ${m.adjustment}`,
       { stock, inQty: m.inQty, outQty: m.outQty },
     );
     check(m.inQty >= 0, `产品 ${gid} 完成数非负`, m.inQty);
@@ -121,6 +123,35 @@ async function main() {
   if (!checkedGroups) console.log('  · 无出入库数据，跳过（属正常：尚未开始出入库）');
 
   console.log('\n【2】余额表不得出现负数结存');
+  const [keys] = await db.query<any[]>(`
+    SELECT order_product_id, side, batch_no, SUM(expected) AS expected, SUM(balance_sum) AS balance_sum
+    FROM (
+      SELECT fi.order_product_id, fi.side, fi.batch_no, SUM(fd.direction * fi.quantity) AS expected, 0 AS balance_sum
+      FROM t_finished_item fi JOIN t_finished_doc fd ON fd.id = fi.doc_id
+      WHERE fd.status = ? AND fi.order_product_id > 0 GROUP BY fi.order_product_id, fi.side, fi.batch_no
+      UNION ALL SELECT order_product_id, side, batch_no, 0, quantity FROM t_finished_balance
+    ) ledger GROUP BY order_product_id, side, batch_no HAVING expected <> balance_sum
+  `, [CONFIRMED]);
+  check(keys.length === 0, '成品按产品、边别和批次对账', keys.slice(0, 5));
+  const [dull] = await db.query<any[]>(`
+    SELECT d.id FROM t_dull_stock d LEFT JOIN t_dull_stock_flow f ON f.dull_id = d.id
+    GROUP BY d.id, d.opening_qty, d.balance_qty
+    HAVING d.opening_qty + COALESCE(SUM(f.direction * f.quantity), 0) <> d.balance_qty
+  `);
+  check(dull.length === 0, '呆滞品按批次对账', dull.slice(0, 5));
+
+  const [parts] = await db.query<any[]>(`
+    SELECT b.id FROM t_part_balance b LEFT JOIN t_part_adjust a ON a.balance_id = b.id
+    GROUP BY b.id, b.quantity HAVING COALESCE(SUM(a.delta), 0) <> b.quantity
+  `);
+  check(parts.length === 0, '部件按七维库存行对账', parts.slice(0, 5));
+  const [unassigned] = await db.query<any[]>(`
+    SELECT b.id FROM t_unassigned_finished_stock b
+    LEFT JOIN t_stocktake_posting p ON p.line_id = b.origin_line_id AND p.ledger = 'unassigned'
+    GROUP BY b.id, b.balance_qty HAVING COALESCE(SUM(p.delta), 0) <> b.balance_qty
+  `);
+  check(unassigned.length === 0, '无订单成品按来源批次对账', unassigned.slice(0, 5));
+
   const [neg] = await db.query<any[]>(
     'SELECT id, order_product_id AS gid, side, quantity FROM t_finished_balance WHERE quantity < 0',
   );

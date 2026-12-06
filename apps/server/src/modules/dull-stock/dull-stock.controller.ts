@@ -154,14 +154,21 @@ export class DullStockController {
    * 删除录错的库存变动流水，同事务回滚累计数。
    * **必须注册在 `:id` 型路由之前**，否则 `flow` 会被当成 id 走进 ParseIntPipe。
    */
+  @Get('flow/:flowId/remove-preview')
+  @RequirePermissions('dull-stock:stock')
+  removeFlowPreview(@Param('flowId', ParseIntPipe) flowId: number) {
+    return this.service.previewRemoveFlow(flowId);
+  }
+
   @Delete('flow/:flowId')
   @RequirePermissions('dull-stock:stock')
   @OperationLog('呆滞品管理', '删除库存变动流水')
   async removeFlow(
     @Param('flowId', ParseIntPipe) flowId: number,
     @CurrentUser() user: CurrentUserPayload,
+    @Query('lateVersion') lateVersion?: string,
   ) {
-    return this.service.removeFlow(flowId, user);
+    return this.service.removeFlow(flowId, user, lateVersion);
   }
 
   @Get(':id')
@@ -189,6 +196,12 @@ export class DullStockController {
   }
 
   /** 登记一笔库存变动 —— 入库数/出库数的唯一写入口 */
+  @Post(':id/flow-preview')
+  @RequirePermissions('dull-stock:stock')
+  previewFlow(@Param('id', ParseIntPipe) id: number, @Body() dto: CreateDullStockFlowDto) {
+    return this.service.previewFlow(id, dto);
+  }
+
   @Post(':id/flow')
   @RequirePermissions('dull-stock:stock')
   @OperationLog('呆滞品管理', '登记库存变动')

@@ -277,6 +277,7 @@ const CACHED_PAGES = [
   'PlanDashboard',
   'SubcontractList',
   'FinishedStockPage',
+  'StocktakeList',
   'SystemUserList',
   'SystemRoleList',
   'SystemMenuList',
@@ -391,14 +392,15 @@ const roleDisplay = computed(() =>
   roleList.value.length ? roleList.value.join('、') : '—',
 );
 
-/** 路由变化时新增标签（排除登录页、重定向页） */
+/** 同步标签和最近访问的完整地址（排除登录页、重定向页） */
 watch(
-  () => route.path,
-  (path: string) => {
+  () => route.fullPath,
+  (fullPath) => {
+    const { path } = route;
     if (!path || path === '/login' || path.startsWith('/redirect')) return;
     const title = (route.meta.title as string) || '';
     if (!title) return;
-    tagsStore.addTab({ path, title, name: route.name as string });
+    tagsStore.addTab({ path, fullPath, title, name: route.name as string });
     // 手机端点击菜单/tag 后自动收起侧边栏
     if (isMobile.value) collapsed.value = true;
   },

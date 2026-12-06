@@ -10,16 +10,21 @@ import { normalizeUploadUrl } from '@/utils/upload-url';
 import { DEFAULT_LOGIN_BG, LOGIN_BG_STORAGE_KEY } from '@/constants/login-bg';
 import { getPublicSystemConfig } from '@/api/system';
 
-const STORAGE_KEY = 'hb-mes-theme-color';
+// 独立打开的静态操作手册也使用此键读取主题色。
+const STORAGE_KEY = 'hb-oms-theme-color';
 
 function readStoredColor(): string {
+  let color = DEFAULT_COLOR;
   try {
     const saved = localStorage.getItem(STORAGE_KEY);
-    if (saved && isValidHexColor(saved)) return saved.toUpperCase();
+    if (saved !== null) return isValidHexColor(saved) ? saved.trim().toUpperCase() : DEFAULT_COLOR;
+    const legacy = localStorage.getItem('hb-mes-theme-color');
+    if (legacy && isValidHexColor(legacy)) color = legacy.trim().toUpperCase();
+    localStorage.setItem(STORAGE_KEY, color);
   } catch {
     // localStorage 不可用时忽略
   }
-  return DEFAULT_COLOR;
+  return color;
 }
 
 export const useThemeStore = defineStore('theme', {

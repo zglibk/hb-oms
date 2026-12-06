@@ -154,6 +154,10 @@ const MIGRATIONS: string[] = [
   'migration-customer-display.sql',
   'migration-business-cleanup-links.sql',
   'migration-order-customer-code-link.sql',
+  'migration-stocktake.sql',
+  'migration-stocktake-shutdown.sql',
+  'migration-stocktake-resume.sql',
+  'migration-stocktake-deleted-tasks.sql',
 ];
 
 /**
@@ -188,6 +192,20 @@ const forbiddenColumns = [
 
 /** 结构验证：关键表.列 存在性检查（随里程碑扩充） */
 const expectedColumns = [
+  't_stocktake.cutoff_at',
+  't_stocktake.shutdown_id',
+  't_stocktake_shutdown.resumed_at',
+  't_stocktake_shutdown.resumed_by_name',
+  't_stocktake_shutdown.closed_at',
+  't_stocktake_shutdown.closed_by',
+  't_stocktake_shutdown.closed_by_name',
+  't_stocktake_shutdown.deleted_task_count',
+  't_stocktake_shutdown.active_slot',
+  't_stocktake_line.stock_key',
+  't_stocktake_count.location',
+  't_stocktake_posting.source_ref',
+  't_inventory_event.occurred_at',
+  't_unassigned_finished_stock.origin_line_id',
   't_user.token_invalid_before',
   't_user.changelog_seen_id',
   't_system_config.screen_key_hash',

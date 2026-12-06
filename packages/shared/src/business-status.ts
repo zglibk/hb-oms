@@ -123,6 +123,8 @@ export const FINISHED_BIZ_TYPE = {
   /** 销售出库 */
   SALE_OUTBOUND: 'sale_outbound',
   /** 红字冲销 */
+  STOCKTAKE_GAIN: 'stocktake_gain',
+  STOCKTAKE_LOSS: 'stocktake_loss',
   REVERSAL: 'reversal',
 } as const;
 
@@ -130,6 +132,8 @@ export const FINISHED_BIZ_TYPE_OPTIONS: Array<{ label: string; value: string; ty
   { label: '生产入库', value: FINISHED_BIZ_TYPE.INBOUND, type: 'success' },
   { label: '期初录入', value: FINISHED_BIZ_TYPE.OPENING_BALANCE, type: 'info' },
   { label: '销售出库', value: FINISHED_BIZ_TYPE.SALE_OUTBOUND, type: 'primary' },
+  { label: '盘盈调整', value: FINISHED_BIZ_TYPE.STOCKTAKE_GAIN, type: 'success' },
+  { label: '盘亏调整', value: FINISHED_BIZ_TYPE.STOCKTAKE_LOSS, type: 'warning' },
   { label: '红字冲销', value: FINISHED_BIZ_TYPE.REVERSAL, type: 'danger' },
 ];
 
@@ -145,11 +149,15 @@ export const PART_ADJUST_SOURCE = {
   OPENING: 'opening',
   /** 手工调整（盘盈盘亏、纠错） */
   MANUAL: 'manual',
+  STOCKTAKE: 'stocktake',
+  STOCKTAKE_REVERSE: 'stocktake_red',
 } as const;
 
 export const PART_ADJUST_SOURCE_OPTIONS: Array<{ label: string; value: string; type: string }> = [
   { label: '期初录入', value: PART_ADJUST_SOURCE.OPENING, type: 'info' },
   { label: '手工调整', value: PART_ADJUST_SOURCE.MANUAL, type: 'warning' },
+  { label: '盘点调整', value: PART_ADJUST_SOURCE.STOCKTAKE, type: 'success' },
+  { label: '盘点冲销', value: PART_ADJUST_SOURCE.STOCKTAKE_REVERSE, type: 'danger' },
 ];
 
 /* ===================== 人事档案（HR） ===================== */

@@ -31,6 +31,8 @@ export function useExcelExport() {
     getCount?: () => Promise<number>;
     /** 自定义确认框正文首句（如「导出选中的 N 条」）；不传用默认的「按当前筛选条件导出 N 条」 */
     scopeText?: (count: number) => string;
+    scopeHint?: string;
+    emptyMessage?: string;
     run: () => Promise<void>;
   }): Promise<void> {
     exporting.value = true;
@@ -48,7 +50,7 @@ export function useExcelExport() {
 
         if (!count) {
           // 空结果直接告诉用户怎么办，不弹确认框——没什么可确认的
-          ElMessage.warning(`当前筛选条件下没有${opts.name}记录可导出，请调整筛选条件后重试`);
+          ElMessage.warning(opts.emptyMessage ?? `当前筛选条件下没有${opts.name}记录可导出，请调整筛选条件后重试`);
           return;
         }
         if (count > EXPORT_ROW_LIMIT) {
@@ -66,7 +68,7 @@ export function useExcelExport() {
       else scope = `按当前筛选条件导出 <b>${count}</b> 条${opts.name}记录`;
       try {
         await ElMessageBox.confirm(
-          `${scope}。<br/>导出的是<b>当前筛选结果</b>而不是全部数据，如需完整数据请先清空筛选条件。`,
+          `${scope}。<br/>${opts.scopeHint ?? '导出的是<b>当前筛选结果</b>而不是全部数据，如需完整数据请先清空筛选条件。'}`,
           '确认导出',
           {
             type: 'info',
