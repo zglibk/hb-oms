@@ -22,9 +22,10 @@
     <el-alert type="info" :closable="false" show-icon class="mb12" :title="tip" />
 
     <div class="import-body">
-      <el-button size="small" :icon="Download" :loading="downloading" @click="onDownloadTemplate">
+      <el-button size="small" :icon="Download" :disabled="!!templateDisabledReason" :loading="downloading" @click="onDownloadTemplate">
         下载导入模板
       </el-button>
+      <el-text v-if="templateDisabledReason" size="small" type="info">{{ templateDisabledReason }}</el-text>
 
       <el-upload
         class="import-upload" drag :auto-upload="false" :show-file-list="true"
@@ -70,6 +71,7 @@ const props = defineProps<{
   /** 二次确认的正文；`{n}` 会被替换成文件名 */
   confirmText: string;
   downloadTemplate: () => Promise<void>;
+  templateDisabledReason?: string;
   doImport: (file: File) => Promise<any>;
   /** 成功提示文案，由调用方按各自的返回结构拼 */
   summarize: (res: any) => string;

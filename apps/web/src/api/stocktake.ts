@@ -1,4 +1,4 @@
-import type { CustomerDisplayFields, StocktakeLedger, StocktakePolicy } from '@hb-oms/shared';
+import { STOCKTAKE_DIFFERENCE_REPORTS, type CustomerDisplayFields, type StocktakeExportLayout, type StocktakeLedger, type StocktakePolicy } from '@hb-oms/shared';
 import request from '@/utils/request';
 import { downloadXlsx } from '@/utils/download';
 import type { PageResult } from './customer';
@@ -82,6 +82,8 @@ export interface StocktakeLine {
   recounts: StocktakeCount[];
   initial?: CountsResult;
   final?: CountsResult;
+  comparisonBookQty?: number;
+  finalDelta: number | null;
   needsRefresh?: boolean;
   needsRecount: boolean;
   recountComplete: boolean;
@@ -146,7 +148,7 @@ interface StocktakePreview {
   requiresMovementCheck: boolean;
   version: string;
   errors: Array<{ lineId: number; message: string }>;
-  rows: Array<{ id: number; source: StocktakeSource; unit: string; delta: number; book: number; actual: number; disposition: string | null; posted: boolean }>;
+  rows: Array<{ id: number; source: StocktakeSource; unit: string; delta: number | null; book: number; actual: number | null; disposition: string | null; posted: boolean }>;
 }
 
 const base = '/api/stocktake';
@@ -203,10 +205,12 @@ export const resumeStocktakeShutdown = (id: number) => request.post<unknown, { i
 export const getPendingShutdownLedgers = () => request.get<unknown, StocktakeLedger[]>(`${base}/shutdown/pending-ledgers`);
 export const listStocktakeRegister = (kind: StocktakeRegisterKind, params: StocktakeRegisterFilters & { page?: number; pageSize?: number; recordId?: number }) =>
   request.get<unknown, PageResult<StocktakeRegisterRow>>(`${base}/register`, { params: { ...params, kind } });
-export const stocktakeExportCount = (id: number, stage?: CountStage, layout?: 'field-sheet') =>
+export const stocktakeExportCount = (id: number, stage?: CountStage, layout?: StocktakeExportLayout) =>
   request.get<unknown, { total: number }>(`${base}/${id}/export`, { params: { countOnly: true, stage, layout } });
-export const exportStocktake = (id: number, stage?: CountStage, layout?: 'field-sheet') =>
-  downloadXlsx(`${base}/${id}/export`, { stage, layout }, layout === 'field-sheet' ? '现场盘点清单.xlsx' : '库存盘点.xlsx');
+export const exportStocktake = (id: number, stage?: CountStage, layout?: StocktakeExportLayout) => {
+  const name = layout === 'field-sheet' ? '现场盘点清单' : layout ? STOCKTAKE_DIFFERENCE_REPORTS[layout].title : '库存盘点';
+  return downloadXlsx(`${base}/${id}/export`, { stage, layout }, `${name}.xlsx`);
+};
 export function importStocktake(id: number, stage: CountStage, file: File) {
   const data = new FormData();
   data.append('file', file);

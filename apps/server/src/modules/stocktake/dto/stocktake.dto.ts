@@ -1,8 +1,8 @@
 import {
   PART_TYPE_OPTIONS, PRODUCT_TYPE_OPTIONS, RAIL_SECTION_OPTIONS, SIDE_OPTIONS, STOCKTAKE_LEDGER_LABEL,
-  STOCKTAKE_MAX_SCOPE_ROWS, STOCKTAKE_POLICY_LABEL, STOCKTAKE_STATE_LABEL,
+  STOCKTAKE_MAX_SCOPE_ROWS, STOCKTAKE_POLICY_LABEL, STOCKTAKE_STATE_LABEL, STOCKTAKE_DIFFERENCE_REPORTS,
 } from '@hb-oms/shared';
-import type { StocktakeLedger, StocktakePolicy } from '@hb-oms/shared';
+import type { StocktakeExportLayout, StocktakeLedger, StocktakePolicy } from '@hb-oms/shared';
 import { Transform, Type } from 'class-transformer';
 import { ArrayMaxSize, ArrayMinSize, IsArray, IsBoolean, IsDateString, IsIn, IsInt, IsOptional, IsString, IsUUID, Matches, Max, MaxLength, Min, ValidateNested } from 'class-validator';
 import { toBoolean } from '../../../common/utils/transform.util';
@@ -133,5 +133,5 @@ export class UpdateStocktakeSettingsDto {
 export class QueryStocktakeExportDto {
   @IsOptional() @Transform(toBoolean) @IsBoolean() countOnly?: boolean;
   @IsOptional() @IsIn(['initial', 'recount']) stage?: 'initial' | 'recount';
-  @IsOptional() @IsIn(['field-sheet']) layout?: 'field-sheet';
+  @IsOptional() @IsIn(['field-sheet', ...Object.keys(STOCKTAKE_DIFFERENCE_REPORTS)]) layout?: StocktakeExportLayout;
 }

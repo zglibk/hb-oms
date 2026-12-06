@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import type { EntityManager } from 'typeorm';
 import { CurrentUserPayload } from '../decorators/current-user.decorator';
 import { businessToday } from '../utils/date-range.util';
+import { compareMovementToCount } from '../utils/stocktake-time.util';
 import { InventoryLedger, SQL_TIME_FORMAT } from './inventory-events.service';
 
 export interface LateMovement {
@@ -23,6 +24,8 @@ export interface LateCorrection {
 }
 
 const checksum = (value: unknown) => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+// 与 countTimeOrderKey 一致：库中的整秒表示顺序待核实，求最早点数和最晚点数前先调整它的排序。
+const COUNT_ORDER = `REPLACE(DATE_FORMAT(c.counted_at, '${SQL_TIME_FORMAT}'), '.000000', '.500000')`;
 
 @Injectable()
 export class StocktakeLateService {
@@ -36,8 +39,7 @@ export class StocktakeLateService {
       }> = await manager.query(
         `SELECT l.id AS lineId, s.id AS taskId, s.doc_no AS docNo, l.stock_key AS stockKey,
           l.source_snapshot AS source,
-          DATE_FORMAT(MIN(c.counted_at), '${SQL_TIME_FORMAT}') AS firstCount,
-          DATE_FORMAT(MAX(c.counted_at), '${SQL_TIME_FORMAT}') AS lastCount,
+          MIN(${COUNT_ORDER}) AS firstCount, MAX(${COUNT_ORDER}) AS lastCount,
           COALESCE((SELECT SUM(p.delta) FROM t_stocktake_posting p WHERE p.line_id = l.id), 0) AS currentDelta
          FROM t_stocktake_line l JOIN t_stocktake s ON s.id = l.stocktake_id
          JOIN t_stocktake_count c ON c.line_id = l.id AND c.round_no = l.round_no
@@ -48,11 +50,10 @@ export class StocktakeLateService {
          WHERE s.ledger = ? AND s.state = 'posted' AND l.stock_key = ?
           AND NOT EXISTS (SELECT 1 FROM t_stocktake_posting p WHERE p.line_id = l.id AND p.action = 'reverse')
          GROUP BY l.id, s.id, s.doc_no, l.stock_key, l.source_snapshot
-         HAVING lastCount >= ? ORDER BY firstCount, s.id`,
+         HAVING LEFT(lastCount, 19) >= LEFT(?, 19) ORDER BY firstCount, s.id`,
         [ledger, movement.stockKey, movement.occurredAt],
       );
-      const checkpoints = candidates.filter((checkpoint) =>
-        checkpoint.lastCount.slice(0, 19) !== movement.occurredAt.slice(0, 19) || !checkpoint.lastCount.endsWith('.000001'));
+      const checkpoints = candidates.filter(checkpoint => compareMovementToCount(movement.occurredAt, checkpoint.lastCount) <= 0);
       for (const checkpoint of checkpoints) {
         const existing = affected.get(checkpoint.lineId);
         if (!existing) affected.set(checkpoint.lineId, {
@@ -60,11 +61,7 @@ export class StocktakeLateService {
         });
       }
       if (!checkpoints.length) continue;
-      const first = checkpoints.find((checkpoint) => {
-        const physicalSecond = movement.occurredAt.slice(0, 19);
-        const countSecond = checkpoint.firstCount.slice(0, 19);
-        return physicalSecond < countSecond || physicalSecond === countSecond && checkpoint.firstCount.endsWith('.999999');
-      });
+      const first = checkpoints.find(checkpoint => compareMovementToCount(movement.occurredAt, checkpoint.firstCount) < 0);
       if (!first) {
         throw new BadRequestException(
           `实际收发时间与 ${checkpoints[0].docNo} 的分位置点数时段相交，请核实时间或完成该批的新盘点后重试`,

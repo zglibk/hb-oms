@@ -61,15 +61,17 @@ export default defineComponent({
   },
   setup(props, { slots }) {
     const dropdownRef = ref<any>();
+    const open = ref(false);
 
     return () => {
       const all = flattenVNodes(slots.default ? slots.default() : []);
+      const more = flattenVNodes(slots.more?.({ open: open.value }) ?? []);
 
       // 数量不超阈值：全部平铺
-      if (all.length <= props.max) return all;
+      if (all.length <= props.max && !more.length) return all;
 
       const head = all.slice(0, props.inline);
-      const rest = all.slice(props.inline);
+      const rest = [...all.slice(props.inline), ...more];
 
       const trigger = h(
         ElButton,
@@ -95,6 +97,7 @@ export default defineComponent({
         {
           ref: dropdownRef,
           trigger: 'click',
+          onVisibleChange: (visible: boolean) => { open.value = visible; },
           popperClass: 'app-actions-dropdown',
         },
         { default: () => trigger, dropdown: () => menu },

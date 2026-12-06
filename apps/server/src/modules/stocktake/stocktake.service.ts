@@ -1,5 +1,5 @@
 import { BadRequestException, ConflictException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
-import { STOCKTAKE_LEDGER, STOCKTAKE_POLICY, STOCKTAKE_STATE, type StocktakeLedger, type StocktakePolicy } from '@hb-oms/shared';
+import { STOCKTAKE_LEDGER, STOCKTAKE_POLICY, STOCKTAKE_STATE, normalizeStocktakeLocation as normalizeLocation, type StocktakeLedger, type StocktakePolicy } from '@hb-oms/shared';
 import { createHash, randomUUID } from 'node:crypto';
 import { DataSource, EntityManager } from 'typeorm';
 import { CurrentUserPayload } from '../../common/decorators/current-user.decorator';
@@ -11,7 +11,7 @@ import {
   CreateStocktakeDto, CreateStocktakeFoundDto, PostStocktakeDto, QueryStocktakeCandidatesDto, QueryStocktakeDto, QueryStocktakeRegisterDto,
   ReverseStocktakeDto, SaveStocktakeCountsDto, StartStocktakeDto, StartStocktakeShutdownDto, UpdateStocktakeLineDto, UpdateStocktakeSettingsDto,
 } from './dto/stocktake.dto';
-import { evaluateCounts, latestCounts, normalizeLocation, RecordedCount, StocktakeEvent } from './stocktake-count.util';
+import { evaluateCounts, latestCounts, RecordedCount, StocktakeEvent } from './stocktake-count.util';
 import { splitStocktakeKeywords, stocktakeTextMatch as textMatch } from './stocktake-keyword.util';
 import { StockIdentity, StocktakeAdjustment, StocktakeStockService } from './stocktake-stock.service';
 import { NumberGeneratorService } from '../../common/services/number-generator.service';
@@ -358,9 +358,13 @@ export class StocktakeService {
       ) : [];
       const rows = await this.evaluate(manager, task);
       return { ...task, shutdown: shutdown ?? null, rows: rows.map(({ events, initialOperatorIds: _operators, ...row }) => {
-        if (task.state !== STOCKTAKE_STATE.COUNT) return { ...row, movements: events };
+        if (task.state !== STOCKTAKE_STATE.COUNT) return {
+          ...row, movements: events, comparisonBookQty: row.final.book,
+          initial: row.initialCounts.length ? row.initial : undefined,
+          final: row.initialCounts.length || row.postedActualQty != null ? row.final : undefined,
+        };
         const { bookQty: _book, initial: _initial, final: _final, registeredQty: _registeredQty, ...blind } = row;
-        return { ...blind, final: undefined, initial: undefined, needsRecount: false };
+        return { ...blind, comparisonBookQty: undefined, final: undefined, initial: undefined, needsRecount: false };
       }) };
     });
   }
@@ -489,10 +493,12 @@ export class StocktakeService {
         }
       }
       const source = line.source as StockIdentity & { originLineId?: number };
+      let linkedLineId = line.linkedLineId;
+      if (dto.disposition) linkedLineId = dto.disposition === 'linked' ? dto.linkedLineId! : source.originLineId ?? null;
       await manager.query(
         'UPDATE t_stocktake_line SET reason = ?, disposition = ?, linked_line_id = ?, version = version + 1 WHERE id = ?',
         [dto.reason?.trim() ?? line.reason, dto.disposition ?? line.disposition,
-          dto.disposition === 'linked' ? dto.linkedLineId : source.originLineId ?? null, lineId],
+          linkedLineId, lineId],
       );
       return { id: lineId };
     });
@@ -838,20 +844,27 @@ export class StocktakeService {
 
   private makePreview(rows: Awaited<ReturnType<StocktakeService['evaluate']>>, policy: StocktakePolicy) {
     const errors: Array<{ lineId: number; message: string }> = [];
+    const byId = new Map(rows.map(row => [row.id, row]));
+    const linkedTotals = new Map<number, number>();
+    for (const row of rows) {
+      if (row.disposition === 'linked' && row.linkedLineId != null) {
+        linkedTotals.set(row.linkedLineId, (linkedTotals.get(row.linkedLineId) ?? 0) + row.final.actual);
+      }
+    }
     for (const row of rows) {
       const prefix = `第 ${row.id} 行「${row.source.itemNo}」`;
       let issue: string | undefined;
       if (!row.initialCounts.length) issue = '未完成初盘';
       else if (row.needsRefresh) issue = '盘点期间库存有变动，请重新取数或复盘';
       else if (row.needsRecount && !row.recountComplete) issue = '未完成各位置复盘';
-      else if (row.final.actual < 0 || row.final.book < 0 || Math.abs(row.final.delta) > 2147483647) issue = '折算数量超出有效范围';
+      else if ([row.final.actual, row.final.book].some(qty => qty < 0 || qty > 2147483647)) issue = '折算数量超出有效范围';
       else if ((row.needsRecount || row.final.delta) && !row.reason?.trim()) issue = '缺少差异原因';
       else if (!row.sourceId && row.final.delta > 0 && !row.disposition) issue = '未选择账外成品去向';
       else if (row.disposition === 'registered' && row.registeredQty !== row.final.actual) {
         issue = '实盘与已登记的无订单成品结存有差异，请核实原批次';
       } else if (row.disposition === 'linked') {
-        const target = rows.find((line) => line.id === row.linkedLineId);
-        if (!target || !target.sourceId || target.final.actual < row.final.actual) issue = '关联库存行的实盘总数未覆盖账外数量';
+        const target = row.linkedLineId == null ? undefined : byId.get(row.linkedLineId);
+        if (!target?.sourceId || target.final.actual < linkedTotals.get(target.id)!) issue = '关联库存行的实盘总数未覆盖并入该行的全部账外数量';
       }
       if (issue) errors.push({ lineId: row.id, message: `${prefix}${issue}` });
     }
@@ -859,8 +872,8 @@ export class StocktakeService {
       row.id, row.version, row.final, row.registeredQty, row.events.map((event) => event.id),
     ]))).digest('hex');
     return { version, errors, requiresMovementCheck: policy === STOCKTAKE_POLICY.CUTOFF, rows: rows.map((row) => ({
-      id: row.id, source: row.source, unit: row.unit, delta: row.final.delta,
-      book: row.final.book, actual: row.final.actual, disposition: row.disposition,
+      id: row.id, source: row.source, unit: row.unit, delta: row.initialCounts.length ? row.final.delta : null,
+      book: row.final.book, actual: row.initialCounts.length ? row.final.actual : null, disposition: row.disposition,
       posted: Boolean(row.sourceId || row.disposition === 'dull' || row.disposition === 'unassigned'),
     })) };
   }

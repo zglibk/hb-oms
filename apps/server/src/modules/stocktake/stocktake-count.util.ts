@@ -1,4 +1,5 @@
-import { STOCKTAKE_POLICY, type StocktakePolicy } from '@hb-oms/shared';
+import { STOCKTAKE_POLICY, normalizeStocktakeLocation, type StocktakePolicy } from '@hb-oms/shared';
+import { compareMovementToCount, countTimeOrderKey } from '../../common/utils/stocktake-time.util';
 
 export interface RecordedCount {
   id: string;
@@ -29,28 +30,15 @@ export interface CountBasis {
   basisEventId: string;
 }
 
-export function normalizeLocation(location: string) {
-  return location.trim().normalize('NFKC').toLowerCase();
-}
-
 export function latestCounts(counts: RecordedCount[]) {
-  return [...new Map(counts.map((count) => [normalizeLocation(count.location), count])).values()];
-}
-
-/** 同秒点数由现场确认先后关系，微秒仅表达顺序。 */
-export function compareMovementToCount(movement: string, count: string) {
-  const seconds = movement.slice(0, 19).localeCompare(count.slice(0, 19));
-  if (seconds) return seconds;
-  if (count.endsWith('.000001')) return 1;
-  if (count.endsWith('.999999')) return -1;
-  return 0;
+  return [...new Map(counts.map((count) => [normalizeStocktakeLocation(count.location), count])).values()];
 }
 
 export function evaluateCounts(
   policy: StocktakePolicy, line: CountBasis, counts: RecordedCount[], events: StocktakeEvent[],
 ) {
   const live = events.filter((event) => BigInt(event.id) > BigInt(line.basisEventId));
-  const times = counts.map((count) => count.countedAt).sort();
+  const times = counts.map((count) => countTimeOrderKey(count.countedAt)).sort();
   const first = times[0];
   const last = times.at(-1);
   const observed = counts.reduce((total, count) => total + count.qty, 0);

@@ -1,5 +1,9 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
-import { DIMENSION_UNIT, STOCKTAKE_CUTOFF_LABEL, STOCKTAKE_LEDGER_LABEL, STOCKTAKE_STATE, formatDimensionView, formatProductTypes, partTypeLabel, railSectionLabel, sideLabel, type StocktakeLedger } from '@hb-oms/shared';
+import {
+  DIMENSION_UNIT, STOCKTAKE_CUTOFF_LABEL, STOCKTAKE_DIFFERENCE_REPORTS, STOCKTAKE_LEDGER_LABEL, STOCKTAKE_STATE,
+  formatDimensionView, formatProductTypes, isStocktakeDifference, normalizeStocktakeLocation, partTypeLabel, railSectionLabel, sideLabel, stocktakeDispositionLabel,
+  type StocktakeDifferenceLayout, type StocktakeExportLayout, type StocktakeLedger,
+} from '@hb-oms/shared';
 import { CurrentUserPayload } from '../../common/decorators/current-user.decorator';
 import { CustomerDisplayService } from '../../common/services/customer-display.service';
 import { addTipsSheet, cellString, createWorkbook, EXPORT_ROW_LIMIT, importRejected, loadFirstSheet, styleSheet } from '../../common/utils/excel.util';
@@ -29,18 +33,22 @@ export class StocktakeExcelService {
     private readonly customerDisplay: CustomerDisplayService,
   ) {}
 
-  async export(id: number, countOnly: boolean, stage?: CountStage, layout?: 'field-sheet') {
+  async export(id: number, countOnly: boolean, stage?: CountStage, layout?: StocktakeExportLayout) {
     const task = await this.stocktake.detail(id);
     if (layout === 'field-sheet') return this.exportFieldSheet(task, countOnly, stage);
+    if (layout) {
+      if (stage) throw new BadRequestException('差异清单不能同时指定初盘或复盘模板');
+      return this.exportDifferences(task, countOnly, layout);
+    }
     if (!stage && task.state === STOCKTAKE_STATE.COUNT) return this.exportInitialRecords(task, countOnly);
     const rows = task.rows.filter((row) => stage !== 'recount' || row.needsRecount);
     const data = stage ? rows.flatMap((row) => {
       const locations = row.initialCounts.length ? row.initialCounts.map((count) => count.location) : ['默认位置'];
       return locations.map((location) => [row.id, row.version, task.docNo, COUNT_STAGE_LABEL[stage], row.source.itemNo,
-        row.source.productName, row.unit === 'set' ? '套' : '支', location, '', '', '']);
+        row.source.productName || partTypeLabel(row.source.partType), row.unit === 'set' ? '套' : '支', location, '', '', '']);
     }) : rows.map((row) => [
-      task.docNo, row.id, row.source.itemNo, row.source.productName, row.unit === 'set' ? '套' : '支',
-      row.final?.book ?? '',
+      task.docNo, row.id, row.source.itemNo, row.source.productName || partTypeLabel(row.source.partType), row.unit === 'set' ? '套' : '支',
+      row.comparisonBookQty ?? '',
       row.final?.actual ?? '',
       row.final?.delta ?? '', row.reason ?? '',
     ]);
@@ -138,6 +146,57 @@ export class StocktakeExcelService {
     return { buffer: Buffer.from(await workbook.xlsx.writeBuffer()), filename: `${task.docNo}-${ledgerName}-现场盘点清单-${stageName}.xlsx` };
   }
 
+  private async exportDifferences(task: StocktakeDetail, countOnly: boolean, layout: StocktakeDifferenceLayout) {
+    const { state, title } = STOCKTAKE_DIFFERENCE_REPORTS[layout];
+    if (task.state !== state) throw new BadRequestException(`当前盘点阶段无法下载「${title}」，请刷新盘点单`);
+    const lines = task.rows.flatMap((row, index) => isStocktakeDifference(state, row) ? [{ row, serial: index + 1 }] : []);
+    if (countOnly) return { total: lines.length };
+    if (!lines.length) throw new BadRequestException(state === 'posted' ? '本单无盘盈盘亏' : '本单无待核对差异');
+    if (lines.length > EXPORT_ROW_LIMIT) throw new BadRequestException(`差异清单超过单次导出上限 ${EXPORT_ROW_LIMIT} 行`);
+
+    const confirmed = state === 'posted';
+    const ledger = STOCKTAKE_LEDGER_LABEL[task.ledger];
+    const columns = await this.identityColumns(task.ledger, lines.map(({ row }) => row.source));
+    const headers = ['明细序号', '盘点单号', '台账', ...columns.map(c => c.header), '单位', '账面数', '实盘数',
+      '盘盈数量', '盘亏数量', '差异原因', '账外成品去向', confirmed ? '确认状态' : '核对状态'];
+    const workbook = createWorkbook();
+    const sheet = workbook.addWorksheet(title);
+    sheet.addRow(headers);
+    const totals = new Map<string, { count: number; gain: number; loss: number }>();
+    for (const { serial, row } of lines) {
+      const { book, actual, delta } = confirmed
+        ? { book: row.postedBookQty!, actual: row.postedActualQty!, delta: row.finalDelta! } : row.final!;
+      const gain = Math.max(0, delta);
+      const loss = Math.max(0, -delta);
+      const unit = row.unit === 'set' ? '套' : '支';
+      const subtotal = totals.get(unit) ?? { count: 0, gain: 0, loss: 0 };
+      subtotal.count++;
+      subtotal.gain += gain;
+      subtotal.loss += loss;
+      totals.set(unit, subtotal);
+      let status = '待确认';
+      if (confirmed) {
+        status = '已确认';
+        if (row.postings.some(p => p.action === 'reverse')) status += ' · 已冲销';
+        if (row.postings.some(p => p.action === 'correct')) status += ' · 有补单更正';
+      } else if (row.needsRefresh) status = '待重新取数';
+      else if (row.needsRecount && !row.recountComplete) status = '待复盘';
+      else if (row.recountComplete) status = '已复盘 · 待确认';
+      sheet.addRow([serial, task.docNo, ledger, ...columns.map(c => c.pick(row.source)), unit, book, actual,
+        gain || null, loss || null, row.reason ?? '', stocktakeDispositionLabel(row.disposition), status]);
+    }
+    const centerColumns = headers.flatMap((header, i) => LEFT_ALIGNED_HEADERS.has(header) || header === '差异原因' ? [] : [i + 1]);
+    styleSheet(sheet, { centerColumns, autoRowHeight: true });
+    sheet.autoFilter = { from: { row: 1, column: 1 }, to: { row: sheet.rowCount, column: headers.length } };
+    Object.assign(sheet.pageSetup, { paperSize: 9, orientation: 'landscape', fitToPage: true, fitToWidth: 1, fitToHeight: 0, printTitlesRow: '1:1' });
+
+    const summary = workbook.addWorksheet('差异汇总');
+    summary.addRow(['盘点单号', '台账', '清单', '单位', '差异行数', '盘盈数量', '盘亏数量']);
+    for (const [unit, subtotal] of totals) summary.addRow([task.docNo, ledger, title, unit, subtotal.count, subtotal.gain, subtotal.loss]);
+    styleSheet(summary, { centerColumns: [1, 2, 3, 4, 5, 6, 7] });
+    return { buffer: Buffer.from(await workbook.xlsx.writeBuffer()), filename: `${task.docNo}-${ledger}-${title}.xlsx` };
+  }
+
   private async exportInitialRecords(task: StocktakeDetail, countOnly: boolean) {
     const total = task.rows.reduce((sum, row) => sum + Math.max(1, row.initialCounts.length), 0);
     if (countOnly) return { total };
@@ -196,7 +255,7 @@ export class StocktakeExcelService {
       const lineId = Number(idText);
       const version = Number(versionText);
       const line = lineMap.get(lineId);
-      const position = `${lineId}:${location.normalize('NFKC').toLowerCase().trim()}`;
+      const position = `${lineId}:${normalizeStocktakeLocation(location)}`;
       if (doc !== task.docNo || rowStage !== COUNT_STAGE_LABEL[stage] || !line || code !== (line.source.itemNo ?? '').trim()
         || unit !== (line.unit === 'set' ? '套' : '支') || version !== line.version
         || !location.trim() || location.length > 96 || positions.has(position)

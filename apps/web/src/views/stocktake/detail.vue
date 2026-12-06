@@ -50,6 +50,10 @@
             <el-button v-if="task.state === 'posted'" :icon="RefreshLeft" v-permission="'stocktake:reverse'" :disabled="!selectedReversals.length"
               @click="reverseLines(selectedReversals)">冲销选中行{{ selectedReversals.length ? `（${selectedReversals.length}）` : '' }}</el-button>
             <el-button v-if="task.rows.length" :icon="Download" v-permission="'stocktake:export'" :loading="exporting" @click="exportTask(task.id)">{{ task.state === 'count' ? '下载初盘记录' : '导出盘点结果' }}</el-button>
+            <template v-if="userStore.hasPermission('stocktake:export')">
+              <StocktakeDifferenceDownload v-for="(_, layout) in STOCKTAKE_DIFFERENCE_REPORTS" :key="layout"
+                :layout="layout" :id="task.id" :state="task.state" :total="differenceCount" :disabled="exporting" />
+            </template>
           </div>
           <div v-if="canManage || task.state === 'count'" class="detail-action-group detail-action-group-end">
             <el-button v-if="canManage && task.state !== 'posted' && task.state !== 'cancelled'" :icon="CircleClose" @click="cancelTask(task)">取消盘点</el-button>
@@ -143,9 +147,9 @@
         </el-table-column>
         <el-table-column label="已录位置数" width="96"><template #default="{ row }">{{ row.initialCounts.length }}</template></el-table-column>
         <template v-if="task.state === 'review' || task.state === 'posted'">
-          <el-table-column label="账面" width="76" show-overflow-tooltip><template #default="{ row }">{{ row.final?.book }}</template></el-table-column>
-          <el-table-column label="实盘" width="76" show-overflow-tooltip><template #default="{ row }">{{ row.final?.actual }}</template></el-table-column>
-          <el-table-column label="差额" width="76" show-overflow-tooltip><template #default="{ row }">{{ row.final?.delta }}</template></el-table-column>
+          <el-table-column label="账面" width="76" show-overflow-tooltip><template #default="{ row }">{{ row.final?.book ?? row.comparisonBookQty ?? '—' }}</template></el-table-column>
+          <el-table-column label="实盘" width="76" show-overflow-tooltip><template #default="{ row }">{{ row.final?.actual ?? '—' }}</template></el-table-column>
+          <el-table-column label="差额" width="76" show-overflow-tooltip><template #default="{ row }">{{ row.final?.delta ?? '—' }}</template></el-table-column>
         </template>
         <el-table-column label="状态" width="86" show-overflow-tooltip class-name="line-state" label-class-name="line-state">
           <template #default="{ row }">{{ lineStatus(row) }}</template>
@@ -159,8 +163,8 @@
               <el-button v-if="task.state === 'review'" size="small" link type="primary" :icon="DocumentChecked"
                 v-permission="'stocktake:recount'" :disabled="busy || !row.needsRecount || needsRefreshBeforeCount(row)"
                 @click="openCount(row, 'recount')">复盘</el-button>
-              <el-button v-if="task.state === 'review'" size="small" link :icon="Operation"
-                v-permission="row.sourceId ? 'stocktake:recount' : 'stocktake:post'" :disabled="busy || !row.needsRecount"
+              <el-button v-if="task.state === 'review' && (userStore.hasPermission('stocktake:recount') || userStore.hasPermission('stocktake:post'))"
+                size="small" link :icon="Operation" :disabled="busy || !row.needsRecount"
                 @click="openReason(row)">差异处理</el-button>
               <el-button v-if="canRefreshLines" size="small" link :icon="Refresh"
                 v-permission="'stocktake:manage'" :disabled="busy || !lineNeedsRefresh(row)"
@@ -331,7 +335,7 @@
                 <StocktakeOptionHelp v-if="stage === 'initial'" label="位置"
                   content="货物存放处；分多处存放时，建议改成实际位置名（如「装一」）" />
               </div>
-              <el-input :id="`stocktake-location-${index}`" v-model="count.location" maxlength="96" :disabled="stage === 'recount'" placeholder="填写位置" />
+              <el-input :id="`stocktake-location-${index}`" v-model="count.location" maxlength="96" :disabled="stage === 'recount' || !!count.original" placeholder="填写位置" />
             </div>
             <div class="count-field">
               <label :for="`stocktake-qty-${index}`">实盘数量<span v-if="countLine">（{{ unitOf(countLine.unit) }}）</span></label>
@@ -349,7 +353,7 @@
                 <el-option label="实盘在收发前" value="before" /><el-option label="实盘在收发后" value="after" />
               </el-select>
             </div>
-            <el-button v-if="stage === 'initial' && !count.saved" class="count-remove" link type="danger" :icon="Delete"
+            <el-button v-if="stage === 'initial' && !count.original" class="count-remove" link type="danger" :icon="Delete"
               :aria-label="`移除位置 ${index + 1}`" @click="countDraft.splice(index, 1)">移除</el-button>
           </div>
         </div>
@@ -379,7 +383,7 @@
           </el-select>
         </el-form-item>
         <el-form-item v-if="reasonForm.disposition === 'linked'" label="关联库存">
-          <el-select v-model="reasonForm.linkedLineId" filterable>
+          <el-select v-model="reasonForm.linkedLineId" filterable :disabled="!userStore.hasPermission('stocktake:post')">
             <el-option v-for="line in task?.rows.filter((row) => row.sourceId)" :key="line.id"
               :value="line.id" :label="`#${line.id} ${line.source.itemNo} ${sourceLabel(line.source)}`" />
           </el-select>
@@ -437,6 +441,7 @@
       tip="请填写各位置的实盘数量和实盘时间（北京时间），已核实为零时填写 0。"
       confirm-text="确认导入「{n}」中的实盘计数？行版本或台账单位不符时整批退回。"
       :download-template="() => exportStocktake(task!.id, task!.state === 'count' ? 'initial' : 'recount')"
+      :template-disabled-reason="userStore.hasPermission('stocktake:export') ? undefined : '下载模板需要「导出盘点」权限，可上传同事提供的本单模板。'"
       :do-import="(file: File) => importStocktake(task!.id, task!.state === 'count' ? 'initial' : 'recount', file)"
       :summarize="importSummary"
       @done="reloadTask"
@@ -456,7 +461,8 @@ import {
 } from '@element-plus/icons-vue';
 import {
   PART_TYPE_OPTIONS, PRODUCT_TYPE_OPTIONS, RAIL_SECTION_OPTIONS, SIDE_OPTIONS, STOCKTAKE_LEDGER_LABEL,
-  STOCKTAKE_CUTOFF_LABEL, STOCKTAKE_MAX_SCOPE_ROWS, STOCKTAKE_POLICY_LABEL, STOCKTAKE_STATE_LABEL,
+  STOCKTAKE_CUTOFF_LABEL, STOCKTAKE_DIFFERENCE_REPORTS, STOCKTAKE_MAX_SCOPE_ROWS, STOCKTAKE_POLICY_LABEL, STOCKTAKE_STATE_LABEL,
+  isStocktakeDifference, normalizeStocktakeLocation, stocktakeDispositionLabel as dispositionLabel,
 } from '@hb-oms/shared';
 import AppDimensionToggle from '@/components/AppDimensionToggle.vue';
 import AppPagination from '@/components/AppPagination.vue';
@@ -479,6 +485,7 @@ import {
   type StocktakeSource, type StocktakeTask,
 } from '@/api/stocktake';
 import StocktakeHelpButton from './StocktakeHelpButton.vue';
+import StocktakeDifferenceDownload from './StocktakeDifferenceDownload.vue';
 import StocktakeLineSummary from './StocktakeLineSummary.vue';
 import StocktakeOptionHelp from './StocktakeOptionHelp.vue';
 import {
@@ -498,6 +505,10 @@ const loadFailed = ref(false);
 const task = ref<Awaited<ReturnType<typeof getStocktake>>>();
 const detailTable = ref<{ tableRef?: TableInstance }>();
 const detailLines = computed(() => task.value?.rows ?? []);
+const differenceCount = computed(() => {
+  const state = task.value?.state;
+  return state === 'review' || state === 'posted' ? detailLines.value.filter(row => isStocktakeDifference(state, row)).length : 0;
+});
 const onlyNeedsRefresh = ref(false);
 const refreshPendingRows = computed(() => task.value?.state === 'count' || task.value?.state === 'review'
   ? detailLines.value.filter(lineNeedsRefresh) : []);
@@ -531,7 +542,7 @@ const countDialogWidth = computed(() => task.value?.policy === 'cutoff' ? '740px
 const countVisible = ref(false);
 const countLine = ref<StocktakeLine>();
 const stage = ref<CountStage>('initial');
-const countDraft = ref<Array<{ location: string; qty: number | null | undefined; countedAt: string; sameSecond?: 'before' | 'after'; saved: boolean }>>([]);
+const countDraft = ref<Array<{ location: string; qty: number | null | undefined; countedAt: string; sameSecond?: 'before' | 'after'; original?: StocktakeCount }>>([]);
 const selectedReversals = ref<number[]>([]);
 const reasonVisible = ref(false);
 const reasonLine = ref<StocktakeLine>();
@@ -583,9 +594,6 @@ const helpSectionByState: Record<StocktakeTask['state'], string> = {
 };
 const postingLabel = { post: '库存调整', reverse: '冲销', correct: '补单更正' };
 const partName = (part?: string) => ({ outer: '外轨', middle: '中轨', inner: '内轨' })[part as 'outer' | 'middle' | 'inner'] ?? '';
-const dispositionLabel = (value: string | null) => ({
-  pending: '待归属', dull: '纳入呆滞品', unassigned: '纳入无订单成品', linked: '并入订单行', registered: '已关联无订单批次',
-})[value as 'pending' | 'dull' | 'unassigned' | 'linked' | 'registered'] ?? '';
 
 function productionNoOf(source: StocktakeSource) {
   // 呆滞品盘点快照沿用 source 字段保存生产单号。
@@ -855,6 +863,7 @@ async function toggleAllScope() {
 function toggleScope(id: number) {
   if (scopeLoading.value || scopeSelectingAll.value || busy.value) return;
   if (selected.value.has(id)) selected.value.delete(id);
+  else if (selected.value.size >= STOCKTAKE_MAX_SCOPE_ROWS) ElMessage.warning(`一次抽盘最多选择 ${STOCKTAKE_MAX_SCOPE_ROWS} 行`);
   else selected.value.add(id);
 }
 function toggleScopeRow(row: StocktakeSource) {
@@ -870,34 +879,52 @@ function openImport() {
 function openCount(row: StocktakeLine, kind: CountStage) {
   countLine.value = row;
   stage.value = kind;
+  const recounts = new Map(row.recounts.map(item => [normalizeStocktakeLocation(item.location), item]));
   countDraft.value = row.initialCounts.map((entry) => {
-    const existing = kind === 'initial' ? entry : row.recounts.find((item) => item.location === entry.location);
+    const existing = kind === 'initial' ? entry : recounts.get(normalizeStocktakeLocation(entry.location));
     return {
       location: entry.location, qty: existing?.qty,
       countedAt: existing ? clock(existing.countedAt) : defaultCountTime(),
-      sameSecond: existing?.countedAt.endsWith('.000001') ? 'before' : existing?.countedAt.endsWith('.999999') ? 'after' : undefined,
-      saved: Boolean(existing),
+      sameSecond: sameSecondOf(existing),
+      original: existing,
     };
   });
   if (!countDraft.value.length) addLocation();
   countVisible.value = true;
+}
+function sameSecondOf(count?: StocktakeCount) {
+  return count?.countedAt.endsWith('.000001') ? 'before' : count?.countedAt.endsWith('.999999') ? 'after' : undefined;
 }
 function defaultCountTime() {
   // 停产期间可用纸单清点后补录，即使页面跨复工一直开着，也应按现场记录填写时间。
   return task.value?.shutdownId ? '' : formatDateTime(new Date());
 }
 function addLocation() {
-  countDraft.value.push({ location: countDraft.value.length ? '' : '默认位置', qty: undefined, countedAt: defaultCountTime(), saved: false });
+  countDraft.value.push({ location: countDraft.value.length ? '' : '默认位置', qty: undefined, countedAt: defaultCountTime() });
 }
 async function saveCount() {
+  if (countDraft.value.some(count => count.original && count.qty == null)) {
+    ElMessage.warning('已保存的位置须填写数量，确认无实物时填 0');
+    return;
+  }
   const filled = countDraft.value.filter((count) => count.qty !== null && count.qty !== undefined);
   if (!filled.length || filled.some((count) => !count.location.trim() || !count.countedAt)) {
     ElMessage.warning('请填写位置、数量和实盘时间');
     return;
   }
-  await performCountAction(() => saveStocktakeCounts(task.value!.id, stage.value, filled.map((entry) => ({
+  if (new Set(filled.map(entry => normalizeStocktakeLocation(entry.location))).size !== filled.length) {
+    ElMessage.warning('同一库存行的位置不能重复');
+    return;
+  }
+  const changed = filled.filter(({ original, qty, countedAt, sameSecond }) => !original || qty !== original.qty
+    || countedAt !== clock(original.countedAt) || (sameSecond || undefined) !== sameSecondOf(original));
+  if (!changed.length) {
+    countVisible.value = false;
+    return;
+  }
+  await performCountAction(() => saveStocktakeCounts(task.value!.id, stage.value, changed.map((entry) => ({
     lineId: countLine.value!.id, version: countLine.value!.version, location: entry.location, qty: entry.qty!,
-    countedAt: entry.countedAt, sameSecond: entry.sameSecond,
+    countedAt: entry.countedAt, sameSecond: entry.sameSecond || undefined,
   }))), () => { countVisible.value = false; });
 }
 
@@ -918,9 +945,10 @@ function openReason(row: StocktakeLine) {
   reasonVisible.value = true;
 }
 async function saveReason() {
+  const canSetDisposition = userStore.hasPermission('stocktake:post') && reasonForm.disposition !== 'registered';
   await perform(() => updateStocktakeLine(task.value!.id, reasonLine.value!.id, {
-    reason: reasonForm.reason, disposition: reasonForm.disposition === 'registered' ? undefined : reasonForm.disposition || undefined,
-    linkedLineId: reasonForm.linkedLineId, version: reasonLine.value!.version,
+    reason: reasonForm.reason, disposition: canSetDisposition ? reasonForm.disposition || undefined : undefined,
+    linkedLineId: canSetDisposition && reasonForm.disposition === 'linked' ? reasonForm.linkedLineId : undefined, version: reasonLine.value!.version,
   }), () => { reasonVisible.value = false; });
 }
 function openFound() {

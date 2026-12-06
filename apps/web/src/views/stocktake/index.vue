@@ -138,6 +138,10 @@
                         :disabled="busy" @click="cancelTask(row)">取消盘点</el-button>
                       <el-button v-if="canDeleteTask(row)" size="small" link type="danger" :icon="Delete" :disabled="busy"
                         @click="deleteTask(row)">{{ row.state === 'draft' ? '删除草稿' : '删除' }}</el-button>
+                      <template v-if="canExport" #more="{ open }">
+                        <StocktakeDifferenceDownload v-for="(_, layout) in STOCKTAKE_DIFFERENCE_REPORTS" :key="layout"
+                          :layout="layout" :id="row.id" :state="row.state" :open="open" :disabled="exporting" in-menu />
+                      </template>
                     </AppActions>
                   </div>
                 </template>
@@ -200,12 +204,13 @@ import {
   Box, CircleClose, Close, Delete, DocumentAdd, DocumentChecked, Download, EditPen, FolderOpened, Printer,
   Lock, Operation, Plus, RefreshLeft, Search, Unlock, Upload, VideoPlay, View,
 } from '@element-plus/icons-vue';
-import { STOCKTAKE_CUTOFF_LABEL, STOCKTAKE_LEDGER_LABEL, STOCKTAKE_STATE_LABEL, type StocktakeLedger } from '@hb-oms/shared';
+import { STOCKTAKE_CUTOFF_LABEL, STOCKTAKE_DIFFERENCE_REPORTS, STOCKTAKE_LEDGER_LABEL, STOCKTAKE_STATE_LABEL, type StocktakeLedger } from '@hb-oms/shared';
 import {
   createStocktake, finishStocktakeShutdown, getCurrentStocktakeShutdown, listStocktakes, resumeStocktakeShutdown, startStocktakeShutdown,
   submitStocktakeInitial, type StocktakeRegisterKind, type StocktakeShutdown, type StocktakeTask,
 } from '@/api/stocktake';
 import AppActions from '@/components/AppActions.vue';
+import StocktakeDifferenceDownload from './StocktakeDifferenceDownload.vue';
 import AppTable from '@/components/AppTable.vue';
 import AppPagination from '@/components/AppPagination.vue';
 import { useDebouncedSearch } from '@/composables/useDebouncedSearch';
