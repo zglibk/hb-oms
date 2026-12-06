@@ -12,7 +12,7 @@ import {
   ReverseStocktakeDto, SaveStocktakeCountsDto, StartStocktakeDto, StartStocktakeShutdownDto, UpdateStocktakeLineDto, UpdateStocktakeSettingsDto,
 } from './dto/stocktake.dto';
 import { evaluateCounts, latestCounts, RecordedCount, StocktakeEvent } from './stocktake-count.util';
-import { splitStocktakeKeywords, stocktakeTextMatch as textMatch } from './stocktake-keyword.util';
+import { splitSearchKeywords, keywordContainsSql as textMatch } from '../../common/utils/keyword-search.util';
 import { StockIdentity, StocktakeAdjustment, StocktakeStockService } from './stocktake-stock.service';
 import { NumberGeneratorService } from '../../common/services/number-generator.service';
 
@@ -119,8 +119,8 @@ function decodeJson<T>(value: string | T): T {
 function appendKeywordConditions(
   keyword: string | undefined, columns: string[], conditions: string[], params: Array<string | number>,
 ) {
-  const terms = splitStocktakeKeywords(keyword);
-  const matchAnyColumn = `(${columns.map(textMatch).join(' OR ')})`;
+  const terms = splitSearchKeywords(keyword);
+  const matchAnyColumn = `(${columns.map((column) => textMatch(column)).join(' OR ')})`;
   // 每个词可以命中任一字段，各词组与其他筛选条件一并取交集。
   for (const term of terms) {
     conditions.push(matchAnyColumn);

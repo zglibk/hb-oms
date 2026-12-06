@@ -11,7 +11,7 @@ import { batchInventoryKey, finishedInventoryKey, InventoryEventsService, Invent
 import { FinishedStockService } from '../finished-stock/finished-stock.service';
 import { PartStockService } from '../part-stock/part-stock.service';
 import { DullStockService } from '../dull-stock/dull-stock.service';
-import { splitStocktakeKeywords, stocktakeTextMatch } from './stocktake-keyword.util';
+import { splitSearchKeywords, keywordContainsSql } from '../../common/utils/keyword-search.util';
 
 export interface StockIdentity {
   id: number;
@@ -109,9 +109,9 @@ function appendCandidateKeywords(
   } else {
     columns.push('product_name', ledger === 'finished' ? 'batch_no' : 'production_no');
   }
-  const textMatches = columns.map(stocktakeTextMatch);
+  const textMatches = columns.map((column) => keywordContainsSql(column));
   const orderColumns = ['o.production_no', 'o.order_no', useCustomerCode ? customerCodeForDisplay : 'o.customer_name'];
-  const orderMatch = orderMatches(CANDIDATES[ledger].table, orderColumns.map(stocktakeTextMatch).join(' OR '));
+  const orderMatch = orderMatches(CANDIDATES[ledger].table, orderColumns.map((column) => keywordContainsSql(column)).join(' OR '));
 
   for (const term of terms) {
     const matches = [...textMatches];
@@ -176,11 +176,11 @@ async function candidateWhere(ledger: StocktakeLedger, filters: CandidateFilters
       params.push(filters.productType);
     }
   } else if (filters.productName?.trim()) {
-    conditions.push(stocktakeTextMatch('product_name'));
+    conditions.push(keywordContainsSql('product_name'));
     params.push(filters.productName.trim());
   }
   if (ledger === 'dull' && filters.productionNo?.trim()) {
-    conditions.push(stocktakeTextMatch('production_no'));
+    conditions.push(keywordContainsSql('production_no'));
     params.push(filters.productionNo.trim());
   }
   if (ledger === 'finished') {
@@ -190,7 +190,7 @@ async function candidateWhere(ledger: StocktakeLedger, filters: CandidateFilters
       ['o.production_no', filters.productionNo], ['o.order_no', filters.orderNo], ['o.customer_name', filters.customerName],
     ] as const) {
       if (!value?.trim()) continue;
-      orderConditions.push(stocktakeTextMatch(column));
+      orderConditions.push(keywordContainsSql(column));
       params.push(value.trim());
     }
     if (filters.customerCode?.trim()) {
@@ -201,7 +201,7 @@ async function candidateWhere(ledger: StocktakeLedger, filters: CandidateFilters
       conditions.push(orderMatches(table, orderConditions.join(' AND ')));
     }
   }
-  const terms = splitStocktakeKeywords(filters.keywords);
+  const terms = splitSearchKeywords(filters.keywords);
   if (terms.length) {
     const useCustomerCode = ledger === 'finished' && await customers.hidden();
     appendCandidateKeywords(ledger, terms, useCustomerCode, conditions, params);
