@@ -87,6 +87,11 @@ export function joinGroupField<G>(
   return seen.join('/');
 }
 
+function exportProductSide(row: LedgerRow): string {
+  if (!row.socket) return '';
+  return PRODUCT_SIDE_OPTIONS.find(({ value }) => value === row.productSide)?.label ?? '';
+}
+
 /**
  * 台账展开行：部件组明细。
  * 四数在产品级（主行），组级只剩「工艺属性 + 外发回厂进度」——外发仍锚部件组，
@@ -898,9 +903,6 @@ export class OrderLedgerService {
       const productCode = sanitizeItemCode(r.itemNo) || r.materialCode || '';
       const productName = r.productName || r.productModel || '';
       const productType = this.splitList(r.productType).map((value) => label('product_type', value)).join('/');
-      const productSide = r.socket
-        ? PRODUCT_SIDE_OPTIONS.find(({ value }) => value === r.productSide)?.label ?? ''
-        : '';
       ws.addRow([
         r.orderDate ?? '',
         r.merchandiser ?? '',
@@ -941,7 +943,7 @@ export class OrderLedgerService {
         r.poNo ?? '',
         ...(customerDrawingNoEnabled ? [r.customerDrawingNo ?? ''] : []),
         productType,
-        productSide,
+        exportProductSide(r),
         r.orderProductId,
       ]);
 
@@ -1113,6 +1115,7 @@ export class OrderLedgerService {
       // 位置贴表单语义：节数（产品类别）之后、规格之前
       ...(reqEnabled ? [{ header: '产品要求描述', width: 20 }] : []),
       { header: '部件组', width: 12 },
+      { header: '产品边别', width: 12 },
       { header: dimHeader, width: 12 },
       { header: '订单数量', width: 10 },
       { header: '单位', width: 7 },
@@ -1174,6 +1177,7 @@ export class OrderLedgerService {
         label('rail_section', f.railSection),
         ...(reqEnabled ? [ex.productRequirement ?? ''] : []),
         labels('part_group_type', r.partGroups.map((g) => g.groupType ?? '').filter(Boolean)),
+        exportProductSide(r),
         formatDimensionView(f.dimensionMm, dimensionViewUnit, inchToMm) || f.dimensionText || '',
         f.orderQty,
         unitLabel(f.unit),

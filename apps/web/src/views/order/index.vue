@@ -122,7 +122,7 @@
                     <th>数量</th>
                     <th>支数</th>
                     <th>表面处理</th>
-                    <th>部件/边别</th>
+                    <th>边别</th>
                     <th>图号/版本</th>
                     <th>料厚</th>
                     <th>交期</th>
@@ -148,7 +148,7 @@
                       <td v-if="gi === 0" :rowspan="p.partGroups.length" class="app-table-detail__center">{{ p.orderQty }} {{ unitLabel(p.unit) }}</td>
                       <td v-if="gi === 0" :rowspan="p.partGroups.length" class="app-table-detail__center">{{ p.qtyPcs }}</td>
                       <td v-if="gi === 0" :rowspan="p.partGroups.length" class="app-table-detail__center">{{ dictLabel(surfaceDict, p.surfaceType) }}</td>
-                      <td>{{ partSideText(g, !!p.isSplit && p.partGroups.length > 1) }}</td>
+                      <td class="app-table-detail__center">{{ partSideText(p, g) }}</td>
                       <td>{{ g.drawingNo || '—' }}<template v-if="g.drawingVersion"> / {{ g.drawingVersion }}</template></td>
                       <td class="app-table-detail__center">{{ g.materialThickness || '—' }}</td>
                       <td v-if="gi === 0" :rowspan="p.partGroups.length" class="app-table-detail__center">{{ p.deliveryDate || '—' }}</td>
@@ -286,7 +286,8 @@ import {
   ORDER_MERCHANDISER_OPTIONS,
   PRODUCT_TYPE_OPTIONS,
   RAIL_SECTION_OPTIONS,
-  partTypeLabel,
+  hasSocket,
+  expandPartRows,
   partGroupLabel,
   productGroupTypeLabel,
   sideLabel,
@@ -490,11 +491,13 @@ function dictLabel(opts: Array<{ label: string; value: string }>, v: string | nu
 function splitGroupTypeText(product: OrderProductItem): string {
   return productGroupTypeLabel(product.partGroups.map((group) => group.groupType), product.railSection);
 }
-function partSideText(group: OrderPartGroupItem, showGroupType: boolean): string {
-  const rows = group.parts ?? [];
-  // 列表未加载部件行时，标明实际部件组，便于核对分体产品下各行图号与料厚。
-  if (!rows.length) return (showGroupType ? partGroupLabel(group.groupType) : '') || '—';
-  return rows.map((part) => `${partTypeLabel(part.partType)}${sideLabel(part.side) || '通用'}×${part.qty}`).join(' / ');
+function partSideText(product: OrderProductItem, group: OrderPartGroupItem): string {
+  // 列表接口只返回部件组，按保存订单时使用的蓝图推导各部件边别。
+  const parts = group.parts ?? expandPartRows(
+    group.groupType, product.railSection, hasSocket(product.productType), group.qtyPcs, product.productSide,
+  );
+  const sides = new Set(parts.map((part) => sideLabel(part.side) || '通用'));
+  return [...sides].join(' / ') || '—';
 }
 function dimensionText(p: OrderProductItem): string {
   if (p.dimensionMm == null) return '—';
