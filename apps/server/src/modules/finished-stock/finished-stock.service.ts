@@ -103,6 +103,11 @@ export interface StockGroupFilterOptions {
   colors: string[];
 }
 
+type FinishedListItem = FinishedItem & {
+  groupTypes: ProductSnapshot['groupTypes'];
+  materialThickness: string | null;
+};
+
 @Injectable()
 export class FinishedStockService {
   constructor(
@@ -178,7 +183,7 @@ export class FinishedStockService {
       this.productSnapshot.load(null, productIds, { includeCancelledOrder: true }),
       this.loadThicknessByProduct(productIds),
     ]);
-    const byDoc = new Map<number, FinishedItem[]>();
+    const byDoc = new Map<number, FinishedListItem[]>();
     items.forEach((it) => {
       const arr = byDoc.get(it.docId) ?? [];
       arr.push(Object.assign(it, {
@@ -933,18 +938,20 @@ export class FinishedStockService {
 
     const { colorFieldEnabled, dimensionViewUnit, inchToMm } =
       await this.systemConfig.getFeatureFlags();
-    // 车间与表面处理都是字典值（workshop2 / electrophoresis），导出必须落中文（§4.4）
-    const label = dictLabeler(
-      await loadDictLabels(this.dataSource, ['surface_type', 'assembly_workshop']),
-    );
-    // 「已冲销」对账时很关键（这一行是不是被红字冲掉了），findList 不带，这里补一次
-    const reversed = await this.loadReversedQty(rows.map((r) => r.item.id));
+    const itemIds = rows.map(({ item }) => item.id);
+    const [dicts, reversed, traceRows, customer] = await Promise.all([
+      loadDictLabels(this.dataSource, ['surface_type', 'assembly_workshop']),
+      this.loadReversedQty(itemIds),
+      this.loadExportTrace(itemIds),
+      this.customerDisplay.formatter(rows.map(({ item }) => item)),
+    ]);
+    const label = dictLabeler(dicts);
+    const traceByItem = new Map(traceRows.map((trace) => [Number(trace.itemId), trace]));
 
     /** 选项表取中文：状态是数值、业务类型是字符串，故这里不用只收字符串的 excel.util#labelOf */
     const optionLabel = (opts: Array<{ label: string; value: any }>, v: any): string =>
       opts.find((o) => o.value === v)?.label ?? String(v ?? '');
 
-    const customer = await this.customerDisplay.formatter(rows.map((row) => row.item));
     const customerHeader = customer.hidden ? '客户代码' : '客户';
     type Row = (typeof rows)[number];
     const dimHeader = dimensionViewUnit === DIMENSION_UNIT.INCH ? '规格(寸)' : '规格(mm)';
@@ -974,24 +981,51 @@ export class FinishedStockService {
       { header: '单据备注', pick: (r) => r.doc.remark || '' },
       { header: '制单人', pick: (r) => r.doc.creatorName || '', center: true },
       { header: '制单时间', pick: (r) => dateTimeText(r.doc.createdAt), center: true },
+      // 追溯字段放在原有列之后，便于沿用既有对账表的列位置。
+      { header: '料厚', pick: (r) => r.item.materialThickness ?? '', center: true },
+      { header: '组类型', pick: (r) => productGroupTypeLabel(r.item.groupTypes, r.item.railSection), center: true },
+      { header: '批次号', pick: (r) => r.item.batchNo || '' },
+      { header: '订单产品行ID', pick: (r) => r.item.orderProductId || '', center: true },
+      { header: '出入库明细行ID', pick: (r) => r.item.id, center: true },
+      { header: '被冲原单号', pick: (r) => traceByItem.get(r.item.id)?.originDocNo ?? '' },
+      { header: '被冲原明细行ID', pick: (r) => r.item.originItemId ?? '', center: true },
+      { header: '实际收发时间', pick: (r) => traceByItem.get(r.item.id)?.occurredAt?.slice(0, 19) ?? '', center: true },
+      { header: '客户PO#', pick: (r) => traceByItem.get(r.item.id)?.poNo ?? '' },
     ];
 
     const wb = createWorkbook();
-    const addRecordSheet = (name: string, sheetRows: Row[]) => {
+    const addRecordSheet = (name: string, sheetRows: Row[], direction?: number) => {
       const ws = wb.addWorksheet(name);
       ws.columns = columns.map((c) => ({ header: c.header }));
-      sheetRows.forEach((r) => ws.addRow(columns.map((c) => c.pick(r))));
 
-      // 汇总行**按表头名定位**：颜色列随开关增减，位置写死必错位（§5.7）
-      const totalRow: Array<string | number> = new Array(columns.length).fill('');
-      const put = (header: string, v: string | number) => {
-        const i = columns.findIndex((c) => c.header === header);
-        if (i >= 0) totalRow[i] = v;
+      let totalQty = 0;
+      let totalReversed = 0;
+      let confirmedIn = 0;
+      let confirmedOut = 0;
+      for (const row of sheetRows) {
+        ws.addRow(columns.map((c) => c.pick(row)));
+        totalQty += row.item.quantity;
+        totalReversed += reversed.get(row.item.id) ?? 0;
+        if (row.doc.status !== FINISHED_DOC_STATUS.CONFIRMED) continue;
+        // 红字的方向已经反转，已冲销数量仅供追溯。
+        if (row.doc.direction === STOCK_DIRECTION.IN) confirmedIn += row.item.quantity;
+        if (row.doc.direction === STOCK_DIRECTION.OUT) confirmedOut += row.item.quantity;
+      }
+
+      // 按表头名定位合计值，兼容颜色列的显隐。
+      const quantityIndex = columns.findIndex((c) => c.header === '数量(支)');
+      const reversedIndex = columns.findIndex((c) => c.header === '已冲销(支)');
+      const addTotal = (caption: string, qty: number, reversedQty?: number) => {
+        const cells: Array<string | number> = columns.map(() => '');
+        cells[0] = caption;
+        cells[quantityIndex] = qty;
+        if (reversedQty != null) cells[reversedIndex] = reversedQty;
+        return ws.addRow(cells);
       };
-      put('单号', '合计');
-      put('数量(支)', sheetRows.reduce((s, r) => s + (r.item.quantity || 0), 0));
-      put('已冲销(支)', sheetRows.reduce((s, r) => s + (reversed.get(r.item.id) ?? 0), 0));
-      const sumRow = ws.addRow(totalRow);
+      const sumRows = [addTotal('合计', totalQty, totalReversed)];
+      if (direction !== STOCK_DIRECTION.OUT) sumRows.push(addTotal('已确认入库合计', confirmedIn));
+      if (direction !== STOCK_DIRECTION.IN) sumRows.push(addTotal('已确认出库合计', confirmedOut));
+      if (direction == null) sumRows.push(addTotal('已确认净变动', confirmedIn - confirmedOut));
 
       // styleSheet 必须在写完所有数据行之后调用——自动列宽要量全部单元格。
       // 本表列多且数据密，使用比全局默认更清晰的浅蓝灰隔行色。
@@ -999,21 +1033,41 @@ export class FinishedStockService {
         centerColumns: columns.map((c, i) => (c.center ? i + 1 : 0)).filter(Boolean),
         stripeColor: 'FFEAF2F8',
       });
-      sumRow.font = { name: '等线', size: 10, bold: true };
+      sumRows.forEach((row) => { row.font = { name: '等线', size: 10, bold: true }; });
     };
 
     if (query.exportMode === 'split') {
       const inboundRows = rows.filter((r) => r.doc.direction === STOCK_DIRECTION.IN);
       const outboundRows = rows.filter((r) => r.doc.direction !== STOCK_DIRECTION.IN);
-      if (inboundRows.length) addRecordSheet('入库记录', inboundRows);
-      if (outboundRows.length) addRecordSheet('出库记录', outboundRows);
+      if (inboundRows.length) addRecordSheet('入库记录', inboundRows, STOCK_DIRECTION.IN);
+      if (outboundRows.length) addRecordSheet('出库记录', outboundRows, STOCK_DIRECTION.OUT);
     } else {
-      // 合并时只做数量总计，不把入库与出库相减；净额请查看成品库存页。
       addRecordSheet('成品出入库记录', rows);
     }
 
     const buf = await wb.xlsx.writeBuffer();
     return Buffer.from(buf);
+  }
+
+  /** 只按已筛选出的明细补充订单、被冲单与实物库存事件。 */
+  private loadExportTrace(itemIds: number[]): Promise<Array<{
+    itemId: number;
+    poNo: string | null;
+    originDocNo: string | null;
+    occurredAt: string | null;
+  }>> {
+    return this.dataSource.query(
+      `SELECT i.id AS itemId, o.po_no AS poNo, origin.doc_no AS originDocNo,
+              DATE_FORMAT(e.occurred_at, ?) AS occurredAt
+         FROM t_finished_item i
+         JOIN t_finished_doc d ON d.id = i.doc_id
+         LEFT JOIN t_finished_doc origin ON origin.id = d.origin_doc_id
+         LEFT JOIN t_order_product p ON p.id = i.order_product_id
+         LEFT JOIN t_order o ON o.id = COALESCE(p.order_id, i.order_id)
+         LEFT JOIN t_inventory_event e ON e.ledger = 'finished' AND e.source_ref = CONCAT('item:', i.id)
+        WHERE i.id IN (?)`,
+      [SQL_TIME_FORMAT, itemIds],
+    );
   }
 
   async exportBalance(query: QueryBalanceDto, user: CurrentUserPayload): Promise<Buffer> {
