@@ -134,10 +134,9 @@
                       <td v-if="customerDrawingNoEnabled && gi === 0" :rowspan="p.partGroups.length" class="app-table-detail__center">{{ p.customerDrawingNo || '—' }}</td>
                       <td v-if="gi === 0" :rowspan="p.partGroups.length" class="app-table-detail__center">{{ sanitizeItemCode(p.itemNo) || '—' }}</td>
                       <td v-if="gi === 0" :rowspan="p.partGroups.length">{{ p.productName || '—' }}</td>
-                      <td>
-                        {{ partGroupLabel(g.groupType) || '—' }}
-                        <!-- 分体出货：该行按部件组构成分体包装出货（不组装成整品），只在首组行标一次 -->
-                        <el-tag v-if="p.isSplit && gi === 0" size="small" type="warning" disable-transitions>分体</el-tag>
+                      <td v-if="!p.isSplit || gi === 0" :rowspan="p.isSplit ? p.partGroups.length : undefined">
+                        {{ (p.isSplit ? splitGroupTypeText(p) : partGroupLabel(g.groupType)) || '—' }}
+                        <el-tag v-if="p.isSplit" size="small" type="warning" disable-transitions>分体</el-tag>
                       </td>
                       <td
                         v-if="productRequirementEnabled && gi === 0"
@@ -149,7 +148,7 @@
                       <td v-if="gi === 0" :rowspan="p.partGroups.length" class="app-table-detail__center">{{ p.orderQty }} {{ unitLabel(p.unit) }}</td>
                       <td v-if="gi === 0" :rowspan="p.partGroups.length" class="app-table-detail__center">{{ p.qtyPcs }}</td>
                       <td v-if="gi === 0" :rowspan="p.partGroups.length" class="app-table-detail__center">{{ dictLabel(surfaceDict, p.surfaceType) }}</td>
-                      <td>{{ partSideText(g) }}</td>
+                      <td>{{ partSideText(g, !!p.isSplit && p.partGroups.length > 1) }}</td>
                       <td>{{ g.drawingNo || '—' }}<template v-if="g.drawingVersion"> / {{ g.drawingVersion }}</template></td>
                       <td class="app-table-detail__center">{{ g.materialThickness || '—' }}</td>
                       <td v-if="gi === 0" :rowspan="p.partGroups.length" class="app-table-detail__center">{{ p.deliveryDate || '—' }}</td>
@@ -272,6 +271,7 @@ import {
   exportTotalPlan,
   getOrderStaffOptions,
   type OrderItem,
+  type OrderPartGroupItem,
   type OrderProductItem,
 } from '@/api/order';
 import {
@@ -288,6 +288,7 @@ import {
   RAIL_SECTION_OPTIONS,
   partTypeLabel,
   partGroupLabel,
+  productGroupTypeLabel,
   sideLabel,
   sanitizeItemCode,
 } from '@/constants/dict';
@@ -486,9 +487,13 @@ function dictLabel(opts: Array<{ label: string; value: string }>, v: string | nu
   if (!v) return '—';
   return opts.find((o) => o.value === v)?.label ?? v;
 }
-function partSideText(group: { parts?: Array<{ partType: string; side: string; qty: number }> }): string {
+function splitGroupTypeText(product: OrderProductItem): string {
+  return productGroupTypeLabel(product.partGroups.map((group) => group.groupType), product.railSection);
+}
+function partSideText(group: OrderPartGroupItem, showGroupType: boolean): string {
   const rows = group.parts ?? [];
-  if (!rows.length) return '—';
+  // 列表未加载部件行时，标明实际部件组，便于核对分体产品下各行图号与料厚。
+  if (!rows.length) return (showGroupType ? partGroupLabel(group.groupType) : '') || '—';
   return rows.map((part) => `${partTypeLabel(part.partType)}${sideLabel(part.side) || '通用'}×${part.qty}`).join(' / ');
 }
 function dimensionText(p: OrderProductItem): string {
