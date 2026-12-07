@@ -112,12 +112,6 @@ export class UpdateSystemConfigDto {
    * 四个模块的修改主管角色：角色编码逗号分隔（空串 = 只有创建人能改）
    */
   @IsOptional()
-  @IsString({ message: '订单修改主管角色必须为字符串' })
-  @MaxLength(255, { message: '订单修改主管角色过多' })
-  @Matches(ROLE_CODES, { message: '订单修改主管角色格式不正确' })
-  orderEditRoles?: string;
-
-  @IsOptional()
   @IsString({ message: '外发回厂记录修改主管角色必须为字符串' })
   @MaxLength(255, { message: '外发回厂记录修改主管角色过多' })
   @Matches(ROLE_CODES, { message: '外发回厂记录修改主管角色格式不正确' })

@@ -27,7 +27,7 @@ import { CustomerDisplayService } from './services/customer-display.service';
  * 各模块要出 PDF 一律注入它，禁止自己 launch 浏览器。
  *
  * RecordOwnershipService 是业务记录修改权（创建人 + 主管角色 + 数据范围）的**唯一**判定点，
- * 订单 / 外发 / 装配 / 成品出入库共用，禁止各模块另写一份。
+ * 外发 / 装配 / 成品出入库共用，禁止各模块另写一份。
  */
 @Global()
 @Module({

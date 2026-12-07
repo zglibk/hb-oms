@@ -158,6 +158,7 @@ const MIGRATIONS: string[] = [
   'migration-stocktake-shutdown.sql',
   'migration-stocktake-resume.sql',
   'migration-stocktake-deleted-tasks.sql',
+  'migration-order-editor.sql',
 ];
 
 /**
@@ -353,8 +354,9 @@ const expectedColumns = [
   't_system_config.screen_overdue_scroll_speed',
   't_system_config.screen_outsource_scroll_speed',
   't_system_config.changelog_scroll_speed',
-  // 业务记录修改主管角色（只许创建人与这些角色修改）
+  // 订单维护指定账号及其他业务记录修改主管角色
   't_system_config.order_edit_roles',
+  't_system_config.order_editor_user_id',
   't_system_config.outsource_edit_roles',
   't_system_config.assembly_edit_roles',
   't_system_config.finished_edit_roles',

@@ -107,7 +107,8 @@ export class OrderController {
   @RequirePermissions('order:export')
   @SkipTransform()
   async exportTotalPlan(@Query() query: QueryOrderDto, @Res() res: Response, @CurrentUser() user: CurrentUserPayload) {
-    const buf = await this.ledgerService.exportTotalPlan(query, user);
+    const owner = await this.service.managementOwnerId(user);
+    const buf = await this.ledgerService.exportTotalPlan(query, user, owner);
     res.setHeader(
       'Content-Type',
       'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -178,11 +179,11 @@ export class OrderController {
   }
 
   /**
-   * 编辑。只有订单创建人与订单修改主管角色能改（管理员与超级管理员均不例外）；被外发/装配/出入库引用后
+   * 仅指定账号与超级管理员可编辑。被外发/装配/出入库引用后
    * 仍可「更正」（按行 ID 原地更新、回写下游快照），但不能动结构——规则见 service.update。
    */
   @Put(':id')
-  @RequirePermissions('order:update')
+  @RequirePermissions('order')
   @OperationLog('订单管理', '编辑订单')
   async update(
     @Param('id', ParseIntPipe) id: number,
@@ -208,9 +209,9 @@ export class OrderController {
     return this.service.reopen(id, user);
   }
 
-  /** 删除（取代作废）：仅未被外发/装配/出入库引用的订单可删，连带删四级数据；限创建人与订单修改主管角色 */
+  /** 指定账号与超级管理员可删除未被外发、装配或出入库引用的订单，连带删除四级数据。 */
   @Delete(':id')
-  @RequirePermissions('order:delete')
+  @RequirePermissions('order')
   @OperationLog('订单管理', '删除订单')
   async remove(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: CurrentUserPayload) {
     return this.service.remove(id, user);

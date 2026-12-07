@@ -6,7 +6,7 @@ import { useUserStore } from '@/stores/user';
  *
  *   v-permission="'order:create'"          无权限时禁用并置灰（默认）
  *   v-permission="['plan:list','plan:x']"  数组为 OR：拥有其一即可用
- *   v-permission.disable="'order:update'"  与默认等价，保留以兼容既有写法
+ *   v-permission.disable="'order:finish'"  与默认等价，保留以兼容既有写法
  *   v-permission.hide="'system:danger'"    无权限时移除元素
  *
  * 默认「禁用」而非「隐藏」：按钮藏起来会让用户以为系统没有这个功能，

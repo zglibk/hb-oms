@@ -5,10 +5,9 @@ import { DataScopeService } from './data-scope.service';
 import { SystemConfigService } from '../../modules/system-config/system-config.service';
 
 /** 受「只许创建人与主管改」约束的业务模块 */
-export type OwnedModule = 'order' | 'outsource' | 'assembly' | 'finished';
+export type OwnedModule = 'outsource' | 'assembly' | 'finished';
 
 const MODULE_NOUN: Record<OwnedModule, string> = {
-  order: '订单',
   outsource: '外发回厂记录',
   assembly: '装配批次',
   finished: '出入库单',
@@ -138,7 +137,7 @@ export class RecordOwnershipService {
           codes,
         )
       : [];
-    const creator = `${module === 'order' ? '订单' : ''}创建人（${record.creatorName || '未知'}）`;
+    const creator = `创建人（${record.creatorName || '未知'}）`;
     return names.length ? `${creator}或${names.map((r) => r.role_name).join('、')}` : creator;
   }
 }

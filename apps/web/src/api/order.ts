@@ -42,7 +42,7 @@ export interface OrderRefCounts {
 }
 
 /**
- * 编辑守卫（仅详情接口带出）：订单只许创建人与「订单修改主管角色」修改（管理员与超级管理员均不例外）；
+ * 编辑守卫（仅详情接口带出）：指定订单维护账号或超级管理员可修改订单。
  * 被下游引用后还只能「更正」、不能动结构。
  */
 export interface OrderEditGuard {
@@ -50,7 +50,7 @@ export interface OrderEditGuard {
   refCounts: OrderRefCounts;
   /** 当前用户能否修改这张订单 */
   canEdit: boolean;
-  /** 谁能改（提示文案），如「订单创建人（张三）或业务经理」 */
+  /** 谁有修改权限（提示文案） */
   editors: string;
 }
 

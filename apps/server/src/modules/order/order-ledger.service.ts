@@ -230,13 +230,12 @@ export class OrderLedgerService {
     private readonly systemConfig: SystemConfigService,
   ) {}
 
-  async findLedger(query: QueryLedgerDto, user: CurrentUserPayload) {
+  async findLedger(query: QueryLedgerDto, user: CurrentUserPayload, owner = orderOwnerId(user)) {
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? 20;
 
     const where: string[] = ['o.status <> ?'];
     const params: Array<string | number> = [ORDER_STATUS.CANCELLED];
-    const owner = orderOwnerId(user);
     if (owner !== null) {
       where.push('o.creator_id = ?');
       params.push(owner);
@@ -962,7 +961,7 @@ export class OrderLedgerService {
    * 与台账页、订单自动完结共用同一份口径（§5.6）。一个产品跨多个部件组时，
    * 组级字段（生产图号/版本/料厚/组类型）去重后用「/」并列。
    */
-  async exportTotalPlan(query: QueryOrderDto, user: CurrentUserPayload): Promise<Buffer> {
+  async exportTotalPlan(query: QueryOrderDto, user: CurrentUserPayload, owner: number | null): Promise<Buffer> {
     // 台账口径本就排除作废单；按作废筛选再导出只会得到空文件，不如直说
     if (query.status === ORDER_STATUS.CANCELLED) {
       throw new BadRequestException('已作废订单不纳入总计划，请改选其他状态后再导出');
@@ -986,7 +985,7 @@ export class OrderLedgerService {
       deliveryTo: query.deliveryTo,
       page: 1,
       pageSize: EXPORT_MAX_ROWS,
-    }, user);
+    }, user, owner);
     if (!total) {
       throw new BadRequestException('当前筛选条件下没有订单数据，未生成导出文件');
     }

@@ -24,6 +24,7 @@ import { diskStorage } from 'multer';
 import { SystemConfigService } from './system-config.service';
 import { AnnouncementStreamService } from '../announcement/announcement-stream.service';
 import { UpdateSystemConfigDto } from './dto/update-system-config.dto';
+import { UpdateOrderEditorDto } from './dto/update-order-editor.dto';
 import { RequirePermissions } from '../../common/decorators/permissions.decorator';
 import { OperationLog } from '../../common/decorators/operation-log.decorator';
 import {
@@ -105,6 +106,21 @@ export class SystemConfigController {
     const config = await this.service.update(dto, user);
     if (dto.customerNameHidden !== undefined) this.stream.broadcastFeatureFlags();
     return config;
+  }
+
+  @Get('order-editor')
+  @RequirePermissions('system:config')
+  getOrderEditor(@CurrentUser() user: CurrentUserPayload) {
+    this.assertSuperAdmin(user);
+    return this.service.getOrderEditorSettings();
+  }
+
+  @Put('order-editor')
+  @RequirePermissions('config:update')
+  @OperationLog('系统管理', '设置订单维护账号')
+  updateOrderEditor(@Body() dto: UpdateOrderEditorDto, @CurrentUser() user: CurrentUserPayload) {
+    this.assertSuperAdmin(user);
+    return this.service.setOrderEditorUserId(dto.userId, user);
   }
 
   /** 数据大屏免登录访问码：是否已开启（不回摘要） */

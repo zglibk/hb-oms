@@ -1,19 +1,22 @@
 import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
-import { ForbiddenException, Injectable } from '@nestjs/common';
+import { BadRequestException, ForbiddenException, Injectable } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { Repository } from 'typeorm';
+import { EntityManager, Not, Repository } from 'typeorm';
 import {
   AUTO_SCROLL_SPEED_DEFAULT,
   DIMENSION_UNIT,
+  ENABLE_STATUS,
   INCH_TO_MM,
   isSystemAdministrator,
   normalizeAutoScrollSpeed,
+  SUPER_ADMIN_USERNAME,
 } from '@hb-oms/shared';
 import { SystemConfig } from './entities/system-config.entity';
 import { UpdateSystemConfigDto } from './dto/update-system-config.dto';
 import { normalizeUploadUrl } from '../../common/utils/upload-url.util';
 import { CurrentUserPayload } from '../../common/decorators/current-user.decorator';
 import { auditOnUpdate } from '../../common/utils/audit.util';
+import { User } from '../system/entities/user.entity';
 
 const UPLOAD_URL_FIELDS = ['logoUrl', 'faviconUrl', 'loginBgUrl'] as const;
 
@@ -129,10 +132,9 @@ export class SystemConfigService {
    * 某模块的修改主管角色编码：该模块的记录只允许创建人与这些角色的用户修改（管理员与超级管理员均不例外）。
    * 空串 = 只有创建人能改。判定逻辑在 RecordOwnershipService，这里只负责取配置。
    */
-  async getEditRoles(module: 'order' | 'outsource' | 'assembly' | 'finished'): Promise<string[]> {
+  async getEditRoles(module: 'outsource' | 'assembly' | 'finished'): Promise<string[]> {
     const row = await this.get();
     const raw = {
-      order: row.orderEditRoles,
       outsource: row.outsourceEditRoles,
       assembly: row.assemblyEditRoles,
       finished: row.finishedEditRoles,
@@ -141,6 +143,47 @@ export class SystemConfigService {
       .split(',')
       .map((s) => s.trim())
       .filter(Boolean);
+  }
+
+  /** 写事务使用当前读，保持授权直到提交，并在锁住订单前避免建立旧的业务数据快照。 */
+  async getOrderEditorUserId(manager?: EntityManager): Promise<number | null> {
+    const repo = manager?.getRepository(SystemConfig) ?? this.repo;
+    const row = await repo.findOne({
+      select: { orderEditorUserId: true },
+      where: { id: 1 },
+      lock: manager ? { mode: 'pessimistic_read' } : undefined,
+    });
+    return row?.orderEditorUserId ?? null;
+  }
+
+  async getOrderEditorSettings() {
+    const [userId, options] = await Promise.all([
+      this.getOrderEditorUserId(),
+      this.repo.manager.getRepository(User).find({
+        select: { id: true, username: true, realName: true },
+        where: { status: ENABLE_STATUS.ENABLED, username: Not(SUPER_ADMIN_USERNAME) },
+        order: { username: 'ASC' },
+      }),
+    ]);
+    return { userId, options };
+  }
+
+  async setOrderEditorUserId(userId: number | null, user: CurrentUserPayload) {
+    if (userId !== null && !await this.repo.manager.getRepository(User).existsBy({
+      id: userId,
+      status: ENABLE_STATUS.ENABLED,
+      username: Not(SUPER_ADMIN_USERNAME),
+    })) {
+      throw new BadRequestException('请选择一个已启用的普通账号');
+    }
+    await this.get();
+    const audit = auditOnUpdate(user);
+    await this.repo.update(1, {
+      orderEditorUserId: userId,
+      updatedBy: audit.updaterId,
+      updaterName: audit.updaterName,
+    });
+    return { userId };
   }
 
   // ===== 数据大屏免登录访问码 =====

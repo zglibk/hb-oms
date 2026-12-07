@@ -307,7 +307,6 @@ export interface SystemConfig {
    * 业务记录修改主管角色（角色编码逗号分隔）：只许创建人与这些角色修改 / 删除，
    * 管理员与超级管理员均不例外，主管受其角色数据范围约束
    */
-  orderEditRoles: string;
   outsourceEditRoles: string;
   assemblyEditRoles: string;
   finishedEditRoles: string;
@@ -425,6 +424,17 @@ export const getSystemConfig = () =>
 /** 有权限的管理员或超级管理员更新配置 */
 export const updateSystemConfig = (data: Partial<SystemConfig>) =>
   request.put<unknown, SystemConfig>('/api/system/config', data, { __silent: true } as any);
+
+export interface OrderEditorSettings {
+  userId: number | null;
+  options: Array<{ id: number; username: string; realName: string }>;
+}
+
+export const getOrderEditorSettings = () =>
+  request.get<unknown, OrderEditorSettings>('/api/system/config/order-editor');
+export const updateOrderEditor = (userId: number | null) =>
+  request.put<unknown, Pick<OrderEditorSettings, 'userId'>>('/api/system/config/order-editor', { userId });
+
 /** 公开接口（登录页免登读取） */
 export const getPublicSystemConfig = () =>
   request.get<any, PublicSystemConfig>('/api/system/config/public');

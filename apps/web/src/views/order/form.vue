@@ -10,19 +10,19 @@
         </div>
         <div>
           <el-button size="small" @click="goBack">{{ viewMode ? '返回列表' : '取消' }}</el-button>
-          <el-button v-if="!viewMode" size="small" type="primary" :loading="saving" :disabled="guardBlocked" @click="onSave">保存</el-button>
+          <el-button v-if="!detailMode" size="small" type="primary" :loading="saving" :disabled="guardBlocked" @click="onSave">保存</el-button>
         </div>
       </div>
 
       <el-alert
-        v-if="viewMode"
+        v-if="detailMode"
         type="info"
         :closable="false"
         show-icon
         class="ref-alert"
         title="当前为只读查看模式，订单信息不可修改"
       />
-      <!-- 无修改权（不是创建人、也不在订单修改主管角色里）：只读 -->
+      <!-- 无修改权时按详情页的只读方式显示表单。 -->
       <el-alert
         v-else-if="editGuard && !editGuard.canEdit"
         type="error"
@@ -546,7 +546,7 @@
 
         <div class="form-footer">
           <el-button size="small" @click="goBack">{{ viewMode ? '返回列表' : '取消' }}</el-button>
-          <el-button v-if="!viewMode" size="small" type="primary" :loading="saving" :disabled="guardBlocked" @click="onSave">保存</el-button>
+          <el-button v-if="!detailMode" size="small" type="primary" :loading="saving" :disabled="guardBlocked" @click="onSave">保存</el-button>
         </div>
       </el-form>
     </el-card>
@@ -664,7 +664,7 @@ const editId = ref<number | null>(route.query.id ? Number(route.query.id) : null
  */
 const createRequestId = newCreateRequestId();
 /** 列表「更多 → 详情」复用完整订单录入页，仅切换为不可交互的只读模式。 */
-const viewMode = computed(() => route.query.mode === 'view');
+const detailMode = computed(() => route.query.mode === 'view');
 /**
  * 复制来源订单 id（列表「复制」进入）：按详情回显业务内容做模板，走新建保存、单号重新采番。
  * 不继承：PO#（新客户订单文件必然是新号）、下单日期（重置今天）、交期（新单交期几乎必然
@@ -702,13 +702,13 @@ function suggestNextProductionNo(no: string): string {
 const auditRow = ref<OrderItem | null>(null);
 
 /**
- * 编辑守卫（详情接口带回）：订单只许创建人与订单修改主管角色修改（管理员与超级管理员均不例外）；
+ * 编辑守卫（详情接口带回）：指定账号或超级管理员可修改订单。
  * 被外发/装配/出入库引用后还只能「更正」——信息可改、结构不能动。
  * 这里只做界面引导，服务端 update 另有同样的硬校验。
  */
 const editGuard = ref<OrderEditGuard | null>(null);
-/** 被引用且当前用户无更正权限：保存按钮禁用 */
-const guardBlocked = computed(() => !!editGuard.value && !editGuard.value.canEdit);
+const guardBlocked = computed(() => !!editId.value && editGuard.value?.canEdit !== true);
+const viewMode = computed(() => detailMode.value || guardBlocked.value);
 function refText(c: OrderRefCounts | null | undefined): string {
   if (!c) return '';
   return [
@@ -1484,8 +1484,9 @@ async function confirmReferencedChanges() {
 }
 
 async function onSave() {
+  if (detailMode.value) return;
   if (guardBlocked.value) {
-    ElMessage.warning(`只有${editGuard.value?.editors ?? '订单创建人'}可以修改这张订单`);
+    if (editGuard.value) ElMessage.warning(`只有${editGuard.value.editors}可以修改这张订单`);
     return;
   }
   // 必须在首次 await 前加锁：表单校验、图片上传、同 PO 查询和确认框都可能耗时，

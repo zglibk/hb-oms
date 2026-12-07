@@ -2,6 +2,7 @@ import { orderCustomerCodeSql } from '../../common/services/customer-display.ser
 import {
   BadRequestException,
   ConflictException,
+  ForbiddenException,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
@@ -10,6 +11,8 @@ import { DataSource, EntityManager, In, Repository } from 'typeorm';
 import {
   ENABLE_STATUS,
   ORDER_STATUS,
+  SUPER_ADMIN_ROLE_CODE,
+  SUPER_ADMIN_USERNAME,
   canSplitShipping,
   defaultGroupTypes,
   expandPartRows,
@@ -47,8 +50,8 @@ import { ProductSnapshotService } from '../../common/services/product-snapshot.s
 import { PartGroupSnapshotService } from '../../common/services/part-group-snapshot.service';
 import { OperationLogWriterService } from '../../common/services/operation-log-writer.service';
 import { syncOrderFinishState } from './order-owed.util';
-import { RecordOwnershipService } from '../../common/services/record-ownership.service';
 import { assertNotBefore, businessToday } from '../../common/utils/date-range.util';
+import { SystemConfigService } from '../system-config/system-config.service';
 
 /** 下游引用条数：外发回厂记录 / 装配批次 / 成品出入库明细 */
 export interface RefCounts {
@@ -73,6 +76,7 @@ interface ExistingChildren {
 }
 
 const refTotal = (c: RefCounts | undefined) => (c ? c.outsource + c.assembly + c.finished : 0);
+const ORDER_EDITORS = '指定的订单维护人员或超级管理员';
 
 function describeRefs(c: RefCounts): string {
   const parts: string[] = [];
@@ -94,14 +98,30 @@ export class OrderService {
     private readonly productSnapshot: ProductSnapshotService,
     private readonly groupSnapshot: PartGroupSnapshotService,
     private readonly logWriter: OperationLogWriterService,
-    private readonly ownership: RecordOwnershipService,
+    private readonly systemConfig: SystemConfigService,
   ) {}
+
+  private async canModify(user: CurrentUserPayload, mgr?: EntityManager): Promise<boolean> {
+    if (user.username === SUPER_ADMIN_USERNAME && user.roleCodes.includes(SUPER_ADMIN_ROLE_CODE)) return true;
+    return user.id === await this.systemConfig.getOrderEditorUserId(mgr);
+  }
+
+  private async assertCanModify(mgr: EntityManager, user: CurrentUserPayload, action: '修改' | '删除'): Promise<void> {
+    if (!await this.canModify(user, mgr)) {
+      throw new ForbiddenException(`只有${ORDER_EDITORS}可以${action}订单`);
+    }
+  }
+
+  /** 指定账号在订单管理中可查全公司订单。 */
+  async managementOwnerId(user: CurrentUserPayload): Promise<number | null> {
+    return await this.canModify(user) ? null : orderOwnerId(user);
+  }
 
   /* ==================== 查询 ==================== */
 
   /** 订单里实际出现过的业务员 / 跟单员姓名（去重、去空、按拼音排序），给列表查询区下拉用 */
   async staffOptions(user: CurrentUserPayload): Promise<{ salesmen: string[]; merchandisers: string[] }> {
-    const owner = orderOwnerFilter(orderOwnerId(user), 't_order');
+    const owner = orderOwnerFilter(await this.managementOwnerId(user), 't_order');
     const distinct = async (col: 'salesman' | 'merchandiser') => {
       // 去重放子查询、外层再按拼音（gbk）排序：MySQL 8 的 DISTINCT 不允许按结果列之外的表达式排序
       const rows: Array<{ name: string }> = await this.dataSource.query(
@@ -123,7 +143,8 @@ export class OrderService {
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? 20;
     const qb = this.orderRepo.createQueryBuilder('o');
-    const owner = orderOwnerId(user);
+    const canModify = await this.canModify(user);
+    const owner = canModify ? null : orderOwnerId(user);
     if (owner !== null) qb.andWhere('o.creatorId = :owner', { owner });
     if (query.status != null) qb.andWhere('o.status = :st', { st: query.status });
     if (query.poNo) qb.andWhere('o.poNo = :poNo', { poNo: query.poNo });
@@ -207,9 +228,8 @@ export class OrderService {
       productsByOrder.set(p.orderId, arr);
     });
 
-    const modifiable = await this.ownership.canModifyMany('order', orders, user);
-    const list = orders.map((o, i) =>
-      Object.assign(o, { products: productsByOrder.get(o.id) ?? [], canModify: modifiable[i] }),
+    const list = orders.map((o) =>
+      Object.assign(o, { products: productsByOrder.get(o.id) ?? [], canModify }),
     );
     return {
       list,
@@ -221,10 +241,11 @@ export class OrderService {
 
   /**
    * 详情附带 `editGuard`，供编辑页锁字段与保存按钮：
-   * 只有订单创建人与订单修改主管角色能改（RecordOwnershipService）；被下游引用后还只能「更正」、不能动结构。
+   * 指定账号与超级管理员可修改。被下游引用后，允许更正信息，结构受引用约束。
    */
   async findOne(id: number, user: CurrentUserPayload) {
-    const detail = await this.loadDetail(id, user);
+    const canEdit = await this.canModify(user);
+    const detail = await this.loadDetail(id, canEdit ? null : orderOwnerId(user));
     const refs = await this.loadRefs(this.dataSource, id);
     const referenced = refTotal(refs.counts) > 0;
     const zero: RefCounts = { outsource: 0, assembly: 0, finished: 0 };
@@ -236,20 +257,18 @@ export class OrderService {
       editGuard: {
         referenced,
         refCounts: refs.counts,
-        canEdit: await this.ownership.canModify('order', detail, user),
-        /** 谁能改（提示文案），如「订单创建人（张三）或业务经理」 */
-        editors: await this.ownership.editorsText('order', detail),
+        canEdit,
+        editors: ORDER_EDITORS,
       },
     });
   }
 
-  private async loadDetail(id: number, user: CurrentUserPayload) {
+  private async loadDetail(id: number, owner: number | null) {
     // otherReq 实体上标了 select:false（列表不拉富文本正文），详情须显式补选
     const query = this.orderRepo
       .createQueryBuilder('o')
       .addSelect('o.otherReq')
       .where('o.id = :id', { id });
-    const owner = orderOwnerId(user);
     if (owner !== null) query.andWhere('o.creatorId = :owner', { owner });
     const order = await query.getOne();
     if (!order) throw new NotFoundException('订单不存在');
@@ -352,23 +371,22 @@ export class OrderService {
    * 为什么不再重建：装配批次、成品明细/余额锚在产品行 ID 上，外发回厂记录锚在部件组 ID 上，
    * 重建会换掉 ID、让下游全部悬空——所以过去订单一被引用就只能一刀切禁改，录错的生产单号
    * 再也改不回来。原地更新保住 ID 后，被引用的订单也能「更正」：
-   *   - 权限：只有订单创建人与订单修改主管角色（RecordOwnershipService，管理员与超级管理员均不例外、主管受数据范围约束），与是否被引用无关；
+   *   - 权限：指定账号与超级管理员可修改所有订单，包括已被引用的订单；
    *   - 结构不许动：被引用的产品行/部件组不能删，卡口/节数/分体不能改（assertReferencedStructure）；
    *   - 同一事务把新值回写到下游快照、按新订单数重算完结状态。
    * 每次编辑都另记一条带逐项改动的操作日志。
    * 部件行没有下游引用，照旧按蓝图重新展开（追溯码/备注按「部件+边别」带回）。
    */
   async update(id: number, dto: UpdateOrderDto, user: CurrentUserPayload, ip?: string) {
-    this.assertOrderDates(dto);
-    this.assertProductRows(dto);
-
     const result = await this.dataSource.transaction(async (mgr) => {
+      await this.assertCanModify(mgr, user, '修改');
+      this.assertOrderDates(dto);
+      this.assertProductRows(dto);
       // 锁订单头：两人同时保存同一张单时串行化，免得各按旧行 ID 比对、互删对方新增的行
-      const order = await this.lockOrder(mgr, id, user);
+      const order = await this.lockOrder(mgr, id, null);
       if (order.status === ORDER_STATUS.CANCELLED) {
         throw new BadRequestException('订单已作废，不能编辑');
       }
-      await this.ownership.assertCanModify('order', order, user, '修改');
       // 旧表单可继续编辑其他字段，也会保留它打开之后才补齐的客户关联。
       const keepCustomer = dto.customerName === order.customerName &&
         (dto.customerId == null || dto.customerId === order.customerId);
@@ -953,7 +971,7 @@ export class OrderService {
   /** 完结（台账口径不锁单据，§3.1） */
   async finish(id: number, user: CurrentUserPayload) {
     return this.dataSource.transaction(async (mgr) => {
-      const order = await this.lockOrder(mgr, id, user);
+      const order = await this.lockOrder(mgr, id, orderOwnerId(user));
       if (order.status !== ORDER_STATUS.ACTIVE) {
         throw new BadRequestException('仅进行中的订单可完结');
       }
@@ -967,7 +985,7 @@ export class OrderService {
 
   async reopen(id: number, user: CurrentUserPayload) {
     return this.dataSource.transaction(async (mgr) => {
-      const order = await this.lockOrder(mgr, id, user);
+      const order = await this.lockOrder(mgr, id, orderOwnerId(user));
       if (order.status !== ORDER_STATUS.FINISHED) {
         throw new BadRequestException('仅已完结的订单可重开');
       }
@@ -991,12 +1009,12 @@ export class OrderService {
    *
    * 行已物理删除、写不了审计列；操作人由 @OperationLog 拦截器从请求上下文记入
    * t_operation_log（含 biz_id），追溯到人靠那条日志。
-   * 删除与修改同权：只有订单创建人与订单修改主管角色（RecordOwnershipService）。
+   * 删除与修改同权，均限定指定账号与超级管理员。
    */
   async remove(id: number, user: CurrentUserPayload) {
     const orderNo = await this.dataSource.transaction(async (mgr) => {
-      const order = await this.lockOrder(mgr, id, user);
-      await this.ownership.assertCanModify('order', order, user, '删除');
+      await this.assertCanModify(mgr, user, '删除');
+      const order = await this.lockOrder(mgr, id, null);
       const refs = await this.loadRefs(mgr, id);
       if (refTotal(refs.counts) > 0) {
         throw new BadRequestException(
@@ -1014,13 +1032,12 @@ export class OrderService {
     return { id, orderNo };
   }
 
-  private async lockOrder(mgr: EntityManager, id: number, user: CurrentUserPayload): Promise<Order> {
+  private async lockOrder(mgr: EntityManager, id: number, owner: number | null): Promise<Order> {
     const query = mgr
       .getRepository(Order)
       .createQueryBuilder('o')
       .setLock('pessimistic_write')
       .where('o.id = :id', { id });
-    const owner = orderOwnerId(user);
     if (owner !== null) query.andWhere('o.creatorId = :owner', { owner });
     const order = await query.getOne();
     if (!order) throw new NotFoundException('订单不存在');
