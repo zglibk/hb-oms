@@ -245,8 +245,8 @@
               <!-- 删除取代作废：限制条件本就相同（被下游引用即禁止），留废记录无价值 -->
               <el-button
                 size="small" link type="danger" :icon="Delete"
-                :disabled="!row.canModify"
-                :title="!row.canModify ? ORDER_EDIT_TIP : undefined"
+                :disabled="!row.canDelete"
+                :title="!row.canDelete ? ORDER_DELETE_TIP : undefined"
                 :loading="actingId === row.id" @click="onDelete(row)"
               >删除</el-button>
             </app-actions>
@@ -311,7 +311,8 @@ const { customerDrawingNoEnabled, productRequirementEnabled } = useFeatureFlags(
 const { defaultRecentDateRange } = useDefaultDateRange();
 
 const router = useRouter();
-const ORDER_EDIT_TIP = '只有指定的订单维护人员或超级管理员可以修改或删除订单';
+const ORDER_EDIT_TIP = '只有订单创建人、指定的订单维护人员、管理员或超级管理员可以编辑这张订单';
+const ORDER_DELETE_TIP = '只有指定的订单维护人员、管理员或超级管理员可以删除订单';
 const loading = ref(false);
 const list = ref<OrderItem[]>([]);
 const total = ref(0);

@@ -11,8 +11,6 @@ import { DataSource, EntityManager, In, Repository } from 'typeorm';
 import {
   ENABLE_STATUS,
   ORDER_STATUS,
-  SUPER_ADMIN_ROLE_CODE,
-  SUPER_ADMIN_USERNAME,
   canSplitShipping,
   defaultGroupTypes,
   expandPartRows,
@@ -20,6 +18,7 @@ import {
   formatProductModel,
   formatProductTypes,
   hasSocket,
+  isSystemAdministrator,
   needsOutsource,
   normalizeProductSide,
   normalizeProductTypes,
@@ -76,7 +75,12 @@ interface ExistingChildren {
 }
 
 const refTotal = (c: RefCounts | undefined) => (c ? c.outsource + c.assembly + c.finished : 0);
-const ORDER_EDITORS = '指定的订单维护人员或超级管理员';
+const ORDER_MANAGERS = '指定的订单维护人员、管理员或超级管理员';
+const ORDER_EDITORS = `订单创建人、${ORDER_MANAGERS}`;
+
+function canEditOrder(order: Pick<Order, 'creatorId'>, user: CurrentUserPayload, canManageAll: boolean): boolean {
+  return canManageAll || order.creatorId === user.id;
+}
 
 function describeRefs(c: RefCounts): string {
   const parts: string[] = [];
@@ -101,20 +105,14 @@ export class OrderService {
     private readonly systemConfig: SystemConfigService,
   ) {}
 
-  private async canModify(user: CurrentUserPayload, mgr?: EntityManager): Promise<boolean> {
-    if (user.username === SUPER_ADMIN_USERNAME && user.roleCodes.includes(SUPER_ADMIN_ROLE_CODE)) return true;
+  private async canManageAllOrders(user: CurrentUserPayload, mgr?: EntityManager): Promise<boolean> {
+    if (isSystemAdministrator(user.username, user.roleCodes)) return true;
     return user.id === await this.systemConfig.getOrderEditorUserId(mgr);
-  }
-
-  private async assertCanModify(mgr: EntityManager, user: CurrentUserPayload, action: '修改' | '删除'): Promise<void> {
-    if (!await this.canModify(user, mgr)) {
-      throw new ForbiddenException(`只有${ORDER_EDITORS}可以${action}订单`);
-    }
   }
 
   /** 指定账号在订单管理中可查全公司订单。 */
   async managementOwnerId(user: CurrentUserPayload): Promise<number | null> {
-    return await this.canModify(user) ? null : orderOwnerId(user);
+    return await this.canManageAllOrders(user) ? null : orderOwnerId(user);
   }
 
   /* ==================== 查询 ==================== */
@@ -138,13 +136,13 @@ export class OrderService {
     return { salesmen, merchandisers };
   }
 
-  /** 列表每行附带 `canModify`，供前端禁用编辑与删除按钮。 */
+  /** 列表每行分别返回编辑和删除权限。 */
   async findList(query: QueryOrderDto, user: CurrentUserPayload) {
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? 20;
     const qb = this.orderRepo.createQueryBuilder('o');
-    const canModify = await this.canModify(user);
-    const owner = canModify ? null : orderOwnerId(user);
+    const canManageAll = await this.canManageAllOrders(user);
+    const owner = canManageAll ? null : orderOwnerId(user);
     if (owner !== null) qb.andWhere('o.creatorId = :owner', { owner });
     if (query.status != null) qb.andWhere('o.status = :st', { st: query.status });
     if (query.poNo) qb.andWhere('o.poNo = :poNo', { poNo: query.poNo });
@@ -229,7 +227,11 @@ export class OrderService {
     });
 
     const list = orders.map((o) =>
-      Object.assign(o, { products: productsByOrder.get(o.id) ?? [], canModify }),
+      Object.assign(o, {
+        products: productsByOrder.get(o.id) ?? [],
+        canModify: canEditOrder(o, user, canManageAll),
+        canDelete: canManageAll,
+      }),
     );
     return {
       list,
@@ -241,11 +243,11 @@ export class OrderService {
 
   /**
    * 详情附带 `editGuard`，供编辑页锁字段与保存按钮：
-   * 指定账号与超级管理员可修改。被下游引用后，允许更正信息，结构受引用约束。
+   * 创建人可编辑本人订单。被下游引用后，允许更正信息，结构受引用约束。
    */
   async findOne(id: number, user: CurrentUserPayload) {
-    const canEdit = await this.canModify(user);
-    const detail = await this.loadDetail(id, canEdit ? null : orderOwnerId(user));
+    const canManageAll = await this.canManageAllOrders(user);
+    const detail = await this.loadDetail(id, canManageAll ? null : orderOwnerId(user));
     const refs = await this.loadRefs(this.dataSource, id);
     const referenced = refTotal(refs.counts) > 0;
     const zero: RefCounts = { outsource: 0, assembly: 0, finished: 0 };
@@ -257,7 +259,7 @@ export class OrderService {
       editGuard: {
         referenced,
         refCounts: refs.counts,
-        canEdit,
+        canEdit: canEditOrder(detail, user, canManageAll),
         editors: ORDER_EDITORS,
       },
     });
@@ -371,7 +373,7 @@ export class OrderService {
    * 为什么不再重建：装配批次、成品明细/余额锚在产品行 ID 上，外发回厂记录锚在部件组 ID 上，
    * 重建会换掉 ID、让下游全部悬空——所以过去订单一被引用就只能一刀切禁改，录错的生产单号
    * 再也改不回来。原地更新保住 ID 后，被引用的订单也能「更正」：
-   *   - 权限：指定账号与超级管理员可修改所有订单，包括已被引用的订单；
+   *   - 权限：创建人可编辑本人订单，管理人员可编辑全公司订单；
    *   - 结构不许动：被引用的产品行/部件组不能删，卡口/节数/分体不能改（assertReferencedStructure）；
    *   - 同一事务把新值回写到下游快照、按新订单数重算完结状态。
    * 每次编辑都另记一条带逐项改动的操作日志。
@@ -379,14 +381,17 @@ export class OrderService {
    */
   async update(id: number, dto: UpdateOrderDto, user: CurrentUserPayload, ip?: string) {
     const result = await this.dataSource.transaction(async (mgr) => {
-      await this.assertCanModify(mgr, user, '修改');
-      this.assertOrderDates(dto);
-      this.assertProductRows(dto);
+      const canManageAll = await this.canManageAllOrders(user, mgr);
       // 锁订单头：两人同时保存同一张单时串行化，免得各按旧行 ID 比对、互删对方新增的行
-      const order = await this.lockOrder(mgr, id, null);
+      const order = await this.lockOrder(mgr, id, canManageAll ? null : orderOwnerId(user));
+      if (!canEditOrder(order, user, canManageAll)) {
+        throw new ForbiddenException(`只有${ORDER_EDITORS}可以修改这张订单`);
+      }
       if (order.status === ORDER_STATUS.CANCELLED) {
         throw new BadRequestException('订单已作废，不能编辑');
       }
+      this.assertOrderDates(dto);
+      this.assertProductRows(dto);
       // 旧表单可继续编辑其他字段，也会保留它打开之后才补齐的客户关联。
       const keepCustomer = dto.customerName === order.customerName &&
         (dto.customerId == null || dto.customerId === order.customerId);
@@ -1009,11 +1014,13 @@ export class OrderService {
    *
    * 行已物理删除、写不了审计列；操作人由 @OperationLog 拦截器从请求上下文记入
    * t_operation_log（含 biz_id），追溯到人靠那条日志。
-   * 删除与修改同权，均限定指定账号与超级管理员。
+   * 删除仅向具备全公司订单维护权的人员开放。
    */
   async remove(id: number, user: CurrentUserPayload) {
     const orderNo = await this.dataSource.transaction(async (mgr) => {
-      await this.assertCanModify(mgr, user, '删除');
+      if (!await this.canManageAllOrders(user, mgr)) {
+        throw new ForbiddenException(`只有${ORDER_MANAGERS}可以删除订单`);
+      }
       const order = await this.lockOrder(mgr, id, null);
       const refs = await this.loadRefs(mgr, id);
       if (refTotal(refs.counts) > 0) {

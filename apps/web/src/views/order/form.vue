@@ -702,7 +702,7 @@ function suggestNextProductionNo(no: string): string {
 const auditRow = ref<OrderItem | null>(null);
 
 /**
- * 编辑守卫（详情接口带回）：指定账号或超级管理员可修改订单。
+ * 编辑守卫（详情接口带回）：创建人可编辑本人订单，全公司订单维护人员可跨订单编辑。
  * 被外发/装配/出入库引用后还只能「更正」——信息可改、结构不能动。
  * 这里只做界面引导，服务端 update 另有同样的硬校验。
  */

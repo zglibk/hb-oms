@@ -42,7 +42,7 @@ export interface OrderRefCounts {
 }
 
 /**
- * 编辑守卫（仅详情接口带出）：指定订单维护账号或超级管理员可修改订单。
+ * 编辑守卫（仅详情接口带出）：创建人可编辑本人订单，全公司订单维护人员可跨订单编辑。
  * 被下游引用后还只能「更正」、不能动结构。
  */
 export interface OrderEditGuard {
@@ -120,8 +120,10 @@ export interface OrderItem {
   products: OrderProductItem[];
   /** 编辑守卫（仅详情接口带出） */
   editGuard?: OrderEditGuard;
-  /** 当前用户能否修改 / 删除（仅列表接口带出） */
+  /** 当前用户是否有此订单的编辑权限（仅列表接口带出） */
   canModify?: boolean;
+  /** 当前用户是否有此订单的删除权限（仅列表接口带出） */
+  canDelete?: boolean;
 }
 
 export interface OrderQuery {

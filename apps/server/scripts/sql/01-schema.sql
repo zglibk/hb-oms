@@ -462,7 +462,7 @@ CREATE TABLE IF NOT EXISTS t_system_config (
   screen_outsource_scroll_speed TINYINT UNSIGNED NOT NULL DEFAULT 22 COMMENT '数据大屏近期外发回厂列表滚动速度（px/秒），允许 5~60，默认 22',
   changelog_scroll_speed TINYINT UNSIGNED NOT NULL DEFAULT 22 COMMENT '系统更新日志弹窗自动滚动速度（px/秒），允许 5~60，默认 22',
   order_edit_roles VARCHAR(255) NOT NULL DEFAULT 'BUS_MGR' COMMENT '订单修改主管角色：角色编码逗号分隔；订单只允许创建人与这些角色的用户修改/删除（管理员与超级管理员均不例外，主管受数据范围约束），缺省 BUS_MGR 业务经理',
-  order_editor_user_id INT NULL COMMENT '唯一指定的订单维护账号ID；NULL 表示仅内置超级管理员可修改或删除订单',
+  order_editor_user_id INT NULL COMMENT '指定的订单维护账号ID，NULL 表示未指定',
   outsource_edit_roles VARCHAR(255) NOT NULL DEFAULT 'PLN_MGR' COMMENT '外发回厂记录修改主管角色：角色编码逗号分隔；只允许创建人与这些角色的用户修改/删除（管理员与超级管理员均不例外，主管受数据范围约束），缺省 PLN_MGR 计划经理',
   assembly_edit_roles VARCHAR(255) NOT NULL DEFAULT 'PLN_MGR,PROD_MGR' COMMENT '装配批次修改主管角色：角色编码逗号分隔；只允许创建人与这些角色的用户修改/删除（管理员与超级管理员均不例外，主管受数据范围约束），缺省 PLN_MGR 计划经理、PROD_MGR 生产经理',
   finished_edit_roles VARCHAR(255) NOT NULL DEFAULT 'PLN_MGR' COMMENT '成品出入库单修改主管角色：角色编码逗号分隔；草稿的编辑/作废/确认只允许创建人与这些角色的用户（管理员与超级管理员均不例外，主管受数据范围约束），缺省 PLN_MGR 计划经理',

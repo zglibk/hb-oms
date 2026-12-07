@@ -179,7 +179,7 @@ export class OrderController {
   }
 
   /**
-   * 仅指定账号与超级管理员可编辑。被外发/装配/出入库引用后
+   * 创建人可编辑本人订单。指定账号、管理员与超级管理员可编辑全公司订单。被外发/装配/出入库引用后
    * 仍可「更正」（按行 ID 原地更新、回写下游快照），但不能动结构——规则见 service.update。
    */
   @Put(':id')
@@ -209,7 +209,7 @@ export class OrderController {
     return this.service.reopen(id, user);
   }
 
-  /** 指定账号与超级管理员可删除未被外发、装配或出入库引用的订单，连带删除四级数据。 */
+  /** 具备全公司订单维护权的人员可删除未被下游引用的订单，连带删除四级数据。 */
   @Delete(':id')
   @RequirePermissions('order')
   @OperationLog('订单管理', '删除订单')

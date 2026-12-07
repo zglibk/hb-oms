@@ -228,7 +228,7 @@ export class SystemConfig {
     type: 'int',
     nullable: true,
     select: false,
-    comment: '唯一指定的订单维护账号ID；NULL 表示仅内置超级管理员可修改或删除订单',
+    comment: '指定的订单维护账号ID，NULL 表示未指定',
   })
   orderEditorUserId: number | null;
 
