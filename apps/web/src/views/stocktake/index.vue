@@ -48,7 +48,9 @@
                 :disabled="shutdown === undefined || loading || busy" @click="openShutdown">开始停产盘点</el-button>
               <el-button size="small" :icon="FolderOpened" @click="openRegister('pending')">待归属成品</el-button>
               <el-button size="small" :icon="Box" @click="openRegister('unassigned')">无订单成品库存</el-button>
-              <StocktakeHelpButton :section="tab === 'shutdown' ? 'stocktake-shutdown' : 'ch4-8'" />
+              <div class="stocktake-toolbar-help">
+                <StocktakeHelpButton :section="tab === 'shutdown' ? 'stocktake-shutdown' : 'ch4-8'" />
+              </div>
             </div>
             <el-alert v-if="shutdown && tab === 'daily'" class="stocktake-freeze-notice" type="warning" show-icon :closable="false">
               <template #title>
@@ -449,6 +451,7 @@ async function submitInitial(target: StocktakeTask) {
 }
 .stocktake-toolbar { margin-bottom: 12px; }
 .stocktake-toolbar :deep(> .el-button) { margin-inline-start: 0; }
+.stocktake-toolbar-help { margin-inline-start: auto; }
 .stocktake-freeze-notice { margin-bottom: var(--hb-space-md); }
 .stocktake-shutdown {
   margin-bottom: var(--hb-space-md);

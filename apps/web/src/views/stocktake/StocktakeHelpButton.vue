@@ -1,5 +1,8 @@
 <template>
-  <el-button :icon="QuestionFilled" :size="size" @click="visible = true">操作说明</el-button>
+  <el-button
+    class="stocktake-help-trigger" type="primary" plain :icon="Reading" :size="size"
+    aria-haspopup="dialog" @click="visible = true"
+  >操作说明</el-button>
 
   <el-dialog
     v-model="visible" class="stocktake-help-dialog" title="库存盘点操作手册" width="min(920px, calc(100vw - 24px))"
@@ -26,7 +29,7 @@
 
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue';
-import { Back, QuestionFilled, Reading } from '@element-plus/icons-vue';
+import { Back, Reading } from '@element-plus/icons-vue';
 
 const props = withDefaults(defineProps<{
   section?: string;
@@ -57,6 +60,19 @@ watch(visible, (open, _previous, onCleanup) => {
 </script>
 
 <style scoped>
+.stocktake-help-trigger {
+  --el-button-text-color: var(--el-text-color-primary);
+  --el-button-bg-color: var(--el-color-primary-light-8);
+  --el-button-border-color: var(--el-color-primary-light-3);
+  --el-button-hover-text-color: var(--el-text-color-primary);
+  --el-button-hover-bg-color: var(--el-color-primary-light-7);
+  --el-button-hover-border-color: var(--el-color-primary);
+  --el-button-active-bg-color: var(--el-color-primary-light-6);
+  font-weight: 600;
+}
+
+.stocktake-help-trigger :deep(.el-icon) { font-size: var(--hb-font-size-medium); }
+
 .stocktake-help-heading {
   display: flex;
   align-items: center;
