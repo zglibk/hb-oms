@@ -123,33 +123,30 @@
                 <div class="lg-detail__title">部件组明细（工艺属性与外发回厂进度）</div>
                 <table v-if="row.partGroups?.length" class="lg-grid">
                   <thead>
-                    <tr><th>部件组</th><th>组型号</th><th>生产图号</th><th>版本</th><th>料厚</th><th>边别 / 应回(支)</th><th>已回货(支)</th><th>外发欠数(支)</th></tr>
+                    <tr><th>产品代码</th><th>产品类型</th><th>组类型</th><th>生产图号</th><th>版本</th><th>料厚</th><th>边别</th><th>部件数量(支)</th><th>已回货(支)</th><th>外发欠数(支)</th></tr>
                   </thead>
                   <tbody>
-                    <tr v-for="g in row.partGroups" :key="g.orderPartGroupId">
-                      <td class="lg-c">{{ partGroupLabel(g.groupType) || '—' }}</td>
-                      <td>{{ g.productModel || '—' }}</td>
-                      <td>{{ g.drawingNo || '—' }}</td>
-                      <td class="lg-c">{{ g.drawingVersion || '—' }}</td>
-                      <td class="lg-c">{{ g.materialThickness || '—' }}</td>
-                      <td class="lg-c">
-                        <div v-for="item in g.sideProgress" :key="`${item.side}|${item.legacyUnassigned ? 'legacy' : ''}`">
-                          {{ sideProgressText(item) }}{{ item.legacyUnassigned ? '' : ` / ${item.qtyPcs}` }}
-                        </div>
-                      </td>
-                      <td class="lg-c">
-                        <div v-for="item in g.sideProgress" :key="`${item.side}|${item.legacyUnassigned ? 'legacy' : ''}`">
-                          <span :class="{ 'num-ok': item.returnedQty > 0 }">{{ item.returnedQty }}</span>
-                        </div>
-                      </td>
-                      <!-- 主行的外发欠数仍是各部件组总数；本列指出卡口外/内轨具体哪边未回。 -->
-                      <td class="lg-c">
-                        <div v-for="item in g.sideProgress" :key="`${item.side}|${item.legacyUnassigned ? 'legacy' : ''}`">
-                          <span v-if="item.legacyUnassigned || item.outsourceOwed == null" class="num-na">{{ item.legacyUnassigned ? '待核' : '—' }}</span>
-                          <span v-else :class="owedClass(item.outsourceOwed)">{{ item.outsourceOwed }}</span>
-                        </div>
-                      </td>
-                    </tr>
+                    <template v-for="g in row.partGroups" :key="g.orderPartGroupId">
+                      <tr v-for="item in g.sideProgress" :key="item.legacyUnassigned ? 'legacy' : item.side">
+                        <td>{{ row.itemNo || '—' }}</td>
+                        <td>{{ dictLabels(PRODUCT_TYPE_OPTIONS, parseProductTypes(row.productType)) }}</td>
+                        <td class="lg-c">{{ partGroupLabel(g.groupType) || '—' }}</td>
+                        <td>{{ g.drawingNo || '—' }}</td>
+                        <td class="lg-c">{{ g.drawingVersion || '—' }}</td>
+                        <td class="lg-c">{{ g.materialThickness || '—' }}</td>
+                        <td class="lg-c">{{ outsourceSideText(item) }}</td>
+                        <td class="lg-c">{{ item.legacyUnassigned ? '—' : item.qtyPcs }}</td>
+                        <td class="lg-c">
+                          <span v-if="g.outsourceOwed == null && item.returnedQty === 0" class="num-na">—</span>
+                          <span v-else :class="{ 'num-ok': item.returnedQty > 0 }">{{ item.returnedQty }}</span>
+                        </td>
+                        <td class="lg-c">
+                          <span v-if="item.outsourceOwed != null" :class="owedClass(item.outsourceOwed)">{{ item.outsourceOwed }}</span>
+                          <span v-else-if="g.outsourceOwed != null && !item.legacyUnassigned" class="num-na" title="有历史回厂数量未分配边别，无法核算本边欠数">待核</span>
+                          <span v-else class="num-na">—</span>
+                        </td>
+                      </tr>
+                    </template>
                   </tbody>
                 </table>
                 <div v-else class="lg-empty">该产品没有部件组</div>
@@ -160,14 +157,17 @@
                   <div class="lg-detail__title">成品出入库流水（仅已确认单据）</div>
                   <table v-if="detailCache[row.orderProductId].finished.length" class="lg-grid">
                     <thead>
-                      <tr><th>单号</th><th>类型</th><th>日期</th><th>边别</th><th>方向</th><th>数量</th><th>被冲原单</th><th>制单人</th><th>备注</th></tr>
+                      <tr><th>单号</th><th>类型</th><th>日期</th><th>边别</th><th>方向</th><th>数量(支)</th><th>被冲原单</th><th>制单人</th><th>备注</th></tr>
                     </thead>
                     <tbody>
                       <tr v-for="(f, i) in detailCache[row.orderProductId].finished" :key="i">
                         <td>{{ f.docNo || '—' }}</td>
                         <td><color-tag :seed="f.bizType || 'unknown'">{{ labelOf(FINISHED_BIZ_TYPE_OPTIONS, f.bizType) }}</color-tag></td>
                         <td class="lg-c">{{ f.docDate || '—' }}</td>
-                        <td class="lg-c"><color-tag :seed="f.side || 'whole'">{{ sideLabel(f.side) || '整套' }}</color-tag></td>
+                        <td class="lg-c">
+                          <color-tag v-if="f.side" :seed="f.side">{{ sideLabel(f.side) || '—' }}</color-tag>
+                          <span v-else>—</span>
+                        </td>
                         <td class="lg-c">
                           <el-tag size="small" :type="f.direction > 0 ? 'success' : 'danger'" disable-transitions>
                             {{ f.direction > 0 ? '入库' : '出库' }}
@@ -190,10 +190,10 @@
                   <div class="lg-detail__title">外发回厂流水（逐笔；卡口外轨、内轨按左/右）</div>
                   <table v-if="detailCache[row.orderProductId].outsource.length" class="lg-grid">
                     <thead>
-                      <tr><th>部件组</th><th>边别</th><th>回厂日期</th><th>加工商</th><th>{{ colorEnabled ? '表面处理/颜色' : '表面处理' }}</th><th>重量(kg)</th><th>单重</th><th>数量(支)</th><th>登记人</th><th>备注</th></tr>
+                      <tr><th>部件组</th><th>边别</th><th>回厂日期</th><th>加工商</th><th>表面处理</th><th v-if="colorEnabled">颜色</th><th>重量(kg)</th><th>单重(kg/支)</th><th>数量(支)</th><th>登记人</th><th>备注</th></tr>
                     </thead>
                     <tbody>
-                      <tr v-for="(o, i) in detailCache[row.orderProductId].outsource" :key="i">
+                      <tr v-for="o in detailCache[row.orderProductId].outsource" :key="o.id">
                         <td class="lg-c">{{ partGroupLabel(o.groupType) || '—' }}</td>
                         <td class="lg-c"><color-tag :seed="o.side || 'whole'">{{ outsourceSideText(o) }}</color-tag></td>
                         <td class="lg-c">{{ o.backDate || '—' }}</td>
@@ -201,9 +201,10 @@
                           <color-tag v-if="o.processorName" :seed="o.processorName">{{ o.processorName }}</color-tag>
                           <span v-else>—</span>
                         </td>
-                        <td class="lg-c">{{ [dictLabel(surfaceDict, o.surfaceType), colorEnabled ? o.color : ''].filter((v) => v && v !== '—').join(' / ') || '—' }}</td>
-                        <td class="lg-c">{{ o.returnWeight }}</td>
-                        <td class="lg-c">{{ o.unitWeight }}</td>
+                        <td class="lg-c">{{ dictLabel(surfaceDict, o.surfaceType) }}</td>
+                        <td v-if="colorEnabled" class="lg-c">{{ o.color || '—' }}</td>
+                        <td class="lg-c">{{ o.returnWeight || '—' }}</td>
+                        <td class="lg-c">{{ o.unitWeight || '—' }}</td>
                         <td class="lg-c">{{ o.returnQty }}</td>
                         <td class="lg-c">
                           <color-tag v-if="o.creatorName" :seed="o.creatorName">{{ o.creatorName }}</color-tag>
@@ -220,12 +221,15 @@
                   <div class="lg-detail__title">装配批次</div>
                   <table v-if="detailCache[row.orderProductId].assembly.length" class="lg-grid">
                     <thead>
-                      <tr><th>#</th><th>边别</th><th>装配车间</th><th>计划开始</th><th>计划完成</th><th>实际完成</th><th>数量</th><th>状态</th><th>备注</th></tr>
+                      <tr><th>#</th><th>边别</th><th>装配车间</th><th>计划开始</th><th>计划完成</th><th>实际完成</th><th>数量(支)</th><th>状态</th><th>备注</th></tr>
                     </thead>
                     <tbody>
                       <tr v-for="(a, i) in detailCache[row.orderProductId].assembly" :key="a.id">
                         <td class="lg-c">{{ i + 1 }}</td>
-                        <td class="lg-c"><color-tag :seed="a.side || 'whole'">{{ sideLabel(a.side) || '整套' }}</color-tag></td>
+                        <td class="lg-c">
+                          <color-tag v-if="a.side" :seed="a.side">{{ sideLabel(a.side) || '—' }}</color-tag>
+                          <span v-else>—</span>
+                        </td>
                         <td class="lg-c">
                           <color-tag v-if="a.workshop" :seed="a.workshop">{{ dictLabel(workshopDict, a.workshop) }}</color-tag>
                           <span v-else>—</span>
@@ -413,6 +417,7 @@ import {
   FINISHED_BIZ_TYPE_OPTIONS,
   sideLabel,
   partGroupLabel,
+  parseProductTypes,
   labelOf,
 } from '@/constants/dict';
 import { loadDict } from '@/composables/useDict';
@@ -657,9 +662,6 @@ function groupTypesText(row: LedgerRow): string {
   const vs = (row.partGroups ?? []).map((g) => partGroupLabel(g.groupType) || '').filter(Boolean);
   return vs.length ? vs.join('/') : '—';
 }
-function sideProgressText(item: { side: string; legacyUnassigned?: boolean }): string {
-  return item.legacyUnassigned ? '历史未分边' : (sideLabel(item.side) || '通用');
-}
 function outsourceSideText(row: { side: string; legacyUnassigned?: boolean }): string {
   return row.legacyUnassigned ? '历史未分边' : (sideLabel(row.side) || '通用');
 }
@@ -765,7 +767,7 @@ export default { name: 'OrderLedger' };
 
    ⚠️ 展开区**不能**用 width:100%：主表 24 列、总宽远超视口，Element Plus 的展开单元格
    会横跨整张表，子表撑满后每列被平分出巨大空白（「1.1」「1.0」占掉一整格），完全散架。
-   改为按内容定宽（width:max-content + 单元格 nowrap），列宽自然贴合文字。 */
+   按内容定宽，数据行保持单行，表头沿用全局换行规则。 */
 .lg-detail {
   padding: 10px 16px 12px 52px;
   min-height: 40px;
@@ -794,8 +796,8 @@ export default { name: 'OrderLedger' };
     border: 1px solid var(--el-border-color-lighter);
     padding: 4px 10px;
     text-align: left;
-    white-space: nowrap;
   }
+  td { white-space: nowrap; }
   th {
     background: var(--el-fill-color-light);
     font-weight: 600;
