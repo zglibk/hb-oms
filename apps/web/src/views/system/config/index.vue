@@ -459,70 +459,71 @@
         </el-tab-pane>
 
         <el-tab-pane label="数据权限" name="dataPerm">
-          <el-card v-if="canSetOrderEditor" shadow="never" class="cfg-section" v-loading="orderEditorLoading">
-            <div class="section-title">全公司订单维护</div>
-            <p class="section-desc">
-              可指定一个具备「订单管理」查看权限的账号。
-              订单创建人可以编辑本人订单。删除订单仅向全公司订单维护人员开放。
-            </p>
-            <el-form label-width="130px" class="config-form">
-              <el-form-item label="指定账号">
-                <el-select
-                  v-model="orderEditorUserId"
-                  filterable
-                  clearable
-                  :disabled="!orderEditorLoaded || orderEditorSaving"
-                  placeholder="按姓名或账号搜索"
-                  style="width: 420px"
-                >
-                  <el-option
-                    v-for="account in orderEditorOptions"
-                    :key="account.id"
-                    :value="account.id"
-                    :label="account.realName ? `${account.realName}（${account.username}）` : account.username"
-                  />
-                </el-select>
-              </el-form-item>
-              <el-form-item>
-                <el-button
-                  size="small" type="primary" :disabled="!orderEditorLoaded" :loading="orderEditorSaving"
-                  @click="saveOrderEditor"
-                >保存指定账号</el-button>
-              </el-form-item>
-            </el-form>
-          </el-card>
-          <el-form :model="form" label-width="130px" class="config-form" v-loading="loading">
-            <el-card shadow="never" class="cfg-section">
-              <div class="section-title">谁能修改别人录的数据</div>
-              <p class="section-desc">
-                以下记录只允许<strong>创建人本人</strong>和该类记录的<strong>主管角色</strong>修改、删除，
-                <strong>管理员和超级管理员也不例外</strong>（需要时把「管理员」或「超级管理员」选进来）。其他人只能查看。<br />
-                主管角色能改哪些人的记录，再由其角色的<strong>「数据范围」</strong>决定（角色管理里设置）：
-                全部 = 全厂；本部门 / 本部门及下级 / 自定义部门 = 创建人在这些部门的记录；本人 = 只能改自己录的。
-                <strong>此处的数据范围用于判定主管的修改权限。</strong>
+          <div class="data-permissions">
+            <el-card v-if="canSetOrderEditor" v-loading="orderEditorLoading" shadow="never" class="data-permission-card">
+              <h2 class="section-title">全公司订单维护</h2>
+              <p class="data-permission-intro">
+                订单创建人可以编辑本人订单。删除订单仅向全公司订单维护人员开放。
               </p>
-              <el-form-item v-for="m in EDIT_ROLE_FIELDS" :key="m.key" :label="m.label">
+              <div class="data-permission-row">
+                <div>
+                  <label class="data-permission-label" for="order-editor-account">指定账号</label>
+                  <p class="data-permission-hint">可指定一个具备「订单管理」查看权限的账号。</p>
+                </div>
+                <div class="data-permission-account-controls">
+                  <el-select
+                    id="order-editor-account"
+                    v-model="orderEditorUserId"
+                    filterable
+                    clearable
+                    :disabled="!orderEditorLoaded || orderEditorSaving"
+                    placeholder="按姓名或账号搜索"
+                  >
+                    <el-option
+                      v-for="account in orderEditorOptions"
+                      :key="account.id"
+                      :value="account.id"
+                      :label="account.realName ? `${account.realName}（${account.username}）` : account.username"
+                    />
+                  </el-select>
+                  <el-button
+                    type="primary" :disabled="!orderEditorLoaded" :loading="orderEditorSaving"
+                    @click="saveOrderEditor"
+                  >保存指定账号</el-button>
+                </div>
+              </div>
+            </el-card>
+
+            <el-card v-loading="loading" shadow="never" class="data-permission-card">
+              <h2 class="section-title">业务记录主管角色</h2>
+              <p class="data-permission-intro">创建人可操作本人记录。为各模块指定主管角色后，主管可在授权范围内操作他人记录。</p>
+              <div v-for="field in EDIT_ROLE_FIELDS" :key="field.key" class="data-permission-row">
+                <div>
+                  <label class="data-permission-label" :for="field.key">{{ field.label }}</label>
+                  <p class="data-permission-hint">{{ field.hint }}</p>
+                </div>
                 <el-select
-                  :model-value="rolesOf(m.key)"
+                  :id="field.key"
+                  :model-value="rolesOf(field.key)"
                   multiple
                   filterable
                   clearable
-                  placeholder="不选 = 只有创建人能改"
-                  style="width: 420px"
-                  @update:model-value="(v: string[]) => setRoles(m.key, v)"
+                  placeholder="搜索并选择角色"
+                  @update:model-value="(v: string[]) => setRoles(field.key, v)"
                 >
                   <el-option v-for="r in roleOptions" :key="r.roleCode" :label="r.roleName" :value="r.roleCode" />
                 </el-select>
-                <div class="switch-hint switch-hint--block">{{ m.hint }}</div>
-              </el-form-item>
-              <div class="switch-hint switch-hint--block">
-                选中的角色还须在「角色管理 → 分配权限」里有对应模块的修改 / 删除按钮权限才能真正操作。
               </div>
+              <ul class="data-permission-rules">
+                <li>某模块未选主管角色时，仅创建人可操作。管理员和超级管理员操作他人记录时，也须被选为该模块的主管角色。</li>
+                <li>主管能操作哪些记录，由「角色管理」中的数据范围决定，同时须具备对应的操作按钮权限。</li>
+                <li>成品出入库的红字冲销按单据访问范围和冲销权限执行。</li>
+              </ul>
+              <el-button
+                v-permission="'config:update'" class="data-permission-save" type="primary" :loading="saving" @click="onSave"
+              >保存主管角色</el-button>
             </el-card>
-            <el-form-item>
-              <el-button size="small" v-permission="'config:update'" type="primary" :loading="saving" @click="onSave">保存</el-button>
-            </el-form-item>
-          </el-form>
+          </div>
         </el-tab-pane>
 
         <!-- 数据大屏：车间电视免登录访问码 -->
@@ -683,9 +684,9 @@ const form = reactive<Omit<SystemConfig, 'customerNameHidden'>>({
  */
 type EditRoleKey = 'outsourceEditRoles' | 'assemblyEditRoles' | 'finishedEditRoles';
 const EDIT_ROLE_FIELDS: Array<{ key: EditRoleKey; label: string; hint: string }> = [
-  { key: 'outsourceEditRoles', label: '外发回厂记录', hint: '外发回厂记录的修改、删除（默认计划经理）' },
-  { key: 'assemblyEditRoles', label: '装配批次', hint: '装配批次的修改、删除（默认计划经理、生产经理）' },
-  { key: 'finishedEditRoles', label: '成品出入库单', hint: '草稿的编辑、确认、作废（默认计划经理）；红字冲销不受此限' },
+  { key: 'outsourceEditRoles', label: '外发回厂记录', hint: '修改、删除（默认计划经理）' },
+  { key: 'assemblyEditRoles', label: '装配批次', hint: '修改、删除（默认计划经理、生产经理）' },
+  { key: 'finishedEditRoles', label: '成品出入库单', hint: '草稿编辑、确认、作废（默认计划经理）' },
 ];
 const roleOptions = ref<Array<{ roleCode: string; roleName: string }>>([]);
 const orderEditorOptions = ref<OrderEditorSettings['options']>([]);
@@ -1002,6 +1003,97 @@ onActivated(() => {
   font-size: 12px;
   line-height: 1.7;
   color: var(--el-text-color-secondary);
+}
+
+.data-permissions {
+  display: grid;
+  gap: 16px;
+  max-width: 920px;
+  container: data-permissions / inline-size;
+}
+
+.data-permission-card {
+  min-width: 0;
+  border-color: var(--el-border-color-lighter);
+
+  :deep(.el-card__body) {
+    padding: 18px 20px;
+  }
+}
+
+.data-permission-intro,
+.data-permission-hint {
+  margin: 0;
+  color: var(--el-text-color-regular);
+  font-size: 12px;
+  line-height: 1.6;
+}
+
+.data-permission-intro {
+  margin: 0 0 14px 14px;
+}
+
+.data-permission-row {
+  display: grid;
+  grid-template-columns: minmax(0, 2fr) minmax(0, 3fr);
+  align-items: center;
+  gap: 16px;
+  padding: 10px 0;
+  border-top: 1px solid var(--el-border-color-lighter);
+
+  .el-select { width: 100%; }
+}
+
+.data-permission-label {
+  display: block;
+  margin-bottom: 3px;
+  color: var(--el-text-color-primary);
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.data-permission-account-controls {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+
+  .el-select { min-width: 0; }
+  .el-button { flex-shrink: 0; }
+}
+
+.data-permission-rules {
+  display: grid;
+  gap: 4px;
+  margin: 6px 0 0;
+  padding: 10px 12px 10px 28px;
+  border-radius: var(--el-border-radius-base);
+  background: var(--el-fill-color-light);
+  color: var(--el-text-color-regular);
+  font-size: 12px;
+  line-height: 1.6;
+  list-style: disc;
+}
+
+.data-permission-save {
+  display: flex;
+  margin: 14px 0 0 auto;
+}
+
+@container data-permissions (max-width: 560px) {
+  .data-permission-card :deep(.el-card__body) {
+    padding: 14px;
+  }
+
+  .data-permission-row {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 8px;
+  }
+
+  .data-permission-account-controls {
+    flex-wrap: wrap;
+
+    .el-button { margin-left: auto; }
+  }
 }
 
 /* 「1 英寸 = [__] mm」一行排开，数字框与前后文字对齐 */
