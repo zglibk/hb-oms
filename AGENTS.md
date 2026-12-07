@@ -217,6 +217,7 @@ TypeORM `synchronize=false`，**所有表结构变更必须走手写 SQL 迁移*
 现有迁移清单见 `db-migrate.ts`（**数组本身即权威清单，顺序即执行顺序**；此处不再复述条数，历史上这个计数反复过期）；现役业务表：`t_order` / `t_order_product` / `t_order_part_group` / `t_order_part` / `t_outsource_part` / `t_assembly_batch` / `t_finished_doc` / `t_finished_item` / `t_finished_balance` / `t_dull_stock` / `t_dull_stock_flow` / `t_part_balance` / `t_part_adjust` / `t_customer` / `t_supplier` / `t_position` / `t_job_level` / `t_process_info`(+history) / `t_production_bom` / `t_production_bom_item` / `t_material` / `t_equipment_info` / `t_department` / `t_dict` / `t_changelog` / `t_system_config` / `t_no_sequence` / `t_file` / `t_operation_log` / 权限体系五表。
 
 > **更新日志随发布写入**（2026-09-26 起）：`t_changelog` 平时在界面维护，没有种子数据；要让某次发布的更新说明随部署同步出现在生产，就写一个 `migration-changelog-vX.Y.Z.sql`，`INSERT … SELECT … WHERE NOT EXISTS (同版本号 + 同标题)`，重复执行不会插第二条（首例 v1.1.0）。
+> v1.4.0 只初始化一条版本记录，按版本号判重。管理员在后台编辑标题或正文后，后续部署保留已保存的记录。
 >
 > **首页「系统更新」弹窗**（2026-10-05）：每轮发布后用户首次进首页时弹出未读更新（[ChangelogNoticeDialog.vue](apps/web/src/views/home/ChangelogNoticeDialog.vue)），明细复用 `useAutoScroll` 缓慢滚动、悬停暂停；弹窗外层 `el-dialog__body` 禁止滚动，只由正文层滚动，正文隐藏原生滚动条但保留滚轮/触控滚动。自动滚动到底后短暂停顿并跳回顶部继续循环，弹窗使用 500ms 短停顿，底部判断必须同时参考内部累计位置与浏览器实际 `scrollTop`（留 1px 小数容差）。已读按人记在服务端 `t_user.changelog_seen_id`（已读水位线 = 看过的最大 `t_changelog.id`，`GET /changelog/unseen` + `POST /changelog/seen`，仅需登录）：换电脑不重复弹；水位线为空（新账号 / 上线前的老账号）**只弹最新一个版本**；登记已读用 `GREATEST` 只升不降、**不写 updated_by**（系统簿记，§5.5）。改旧条目的文字不会再弹，要让大家重看就新建一条。新手引导要自动弹出时，更新弹窗**等引导结束再弹**，不叠两层遮罩。E2E 见 `e2e-changelog-notice.mjs`。
 
