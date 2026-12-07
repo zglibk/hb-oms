@@ -462,7 +462,7 @@
           <el-card v-if="canSetOrderEditor" shadow="never" class="cfg-section" v-loading="orderEditorLoading">
             <div class="section-title">全公司订单维护</div>
             <p class="section-desc">
-              可指定一个具备「订单管理」查看权限的账号，和管理员、超级管理员一同维护全公司订单。
+              可指定一个具备「订单管理」查看权限的账号。
               订单创建人可以编辑本人订单。删除订单仅向全公司订单维护人员开放。
             </p>
             <el-form label-width="130px" class="config-form">
