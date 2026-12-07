@@ -159,6 +159,8 @@ const MIGRATIONS: string[] = [
   'migration-stocktake-resume.sql',
   'migration-stocktake-deleted-tasks.sql',
   'migration-order-editor.sql',
+  // 更新日志 v1.4.0（仅数据，同版本同标题已存在即跳过）。
+  'migration-changelog-v1.4.0.sql',
 ];
 
 /**
