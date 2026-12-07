@@ -117,11 +117,11 @@
              流水展开时才加载（§5.1） -->
         <el-table-column type="expand" width="32" fixed="left">
           <template #default="{ row }">
-            <div v-loading="detailLoadingId === row.orderProductId" class="lg-detail">
+            <div v-loading="detailLoadingId === row.orderProductId" class="app-table-detail">
               <!-- 部件组明细：工艺属性在组级；卡口外轨、内轨的回厂进度继续拆到左/右。 -->
-              <div class="lg-detail__sec">
-                <div class="lg-detail__title">部件组明细（工艺属性与外发回厂进度）</div>
-                <table v-if="row.partGroups?.length" class="lg-grid">
+              <div class="app-table-detail__section">
+                <div class="app-table-detail__title">部件组明细（工艺属性与外发回厂进度）</div>
+                <table v-if="row.partGroups?.length" class="app-table-detail__table">
                   <thead>
                     <tr><th>产品代码</th><th>产品类型</th><th>组类型</th><th>生产图号</th><th>版本</th><th>料厚</th><th>边别</th><th>部件数量(支)</th><th>已回货(支)</th><th>外发欠数(支)</th></tr>
                   </thead>
@@ -130,17 +130,17 @@
                       <tr v-for="item in g.sideProgress" :key="item.legacyUnassigned ? 'legacy' : item.side">
                         <td>{{ row.itemNo || '—' }}</td>
                         <td>{{ dictLabels(PRODUCT_TYPE_OPTIONS, parseProductTypes(row.productType)) }}</td>
-                        <td class="lg-c">{{ partGroupLabel(g.groupType) || '—' }}</td>
+                        <td class="app-table-detail__center">{{ partGroupLabel(g.groupType) || '—' }}</td>
                         <td>{{ g.drawingNo || '—' }}</td>
-                        <td class="lg-c">{{ g.drawingVersion || '—' }}</td>
-                        <td class="lg-c">{{ g.materialThickness || '—' }}</td>
-                        <td class="lg-c">{{ outsourceSideText(item) }}</td>
-                        <td class="lg-c">{{ item.legacyUnassigned ? '—' : item.qtyPcs }}</td>
-                        <td class="lg-c">
+                        <td class="app-table-detail__center">{{ g.drawingVersion || '—' }}</td>
+                        <td class="app-table-detail__center">{{ g.materialThickness || '—' }}</td>
+                        <td class="app-table-detail__center">{{ outsourceSideText(item) }}</td>
+                        <td class="app-table-detail__center">{{ item.legacyUnassigned ? '—' : item.qtyPcs }}</td>
+                        <td class="app-table-detail__center">
                           <span v-if="g.outsourceOwed == null && item.returnedQty === 0" class="num-na">—</span>
                           <span v-else :class="{ 'num-ok': item.returnedQty > 0 }">{{ item.returnedQty }}</span>
                         </td>
-                        <td class="lg-c">
+                        <td class="app-table-detail__center">
                           <span v-if="item.outsourceOwed != null" :class="owedClass(item.outsourceOwed)">{{ item.outsourceOwed }}</span>
                           <span v-else-if="g.outsourceOwed != null && !item.legacyUnassigned" class="num-na" title="有历史回厂数量未分配边别，无法核算本边欠数">待核</span>
                           <span v-else class="num-na">—</span>
@@ -149,13 +149,13 @@
                     </template>
                   </tbody>
                 </table>
-                <div v-else class="lg-empty">该产品没有部件组</div>
+                <div v-else class="app-table-detail__empty">该产品没有部件组</div>
               </div>
 
               <template v-if="detailCache[row.orderProductId]">
-                <div class="lg-detail__sec">
-                  <div class="lg-detail__title">成品出入库流水（仅已确认单据）</div>
-                  <table v-if="detailCache[row.orderProductId].finished.length" class="lg-grid">
+                <div class="app-table-detail__section">
+                  <div class="app-table-detail__title">成品出入库流水（仅已确认单据）</div>
+                  <table v-if="detailCache[row.orderProductId].finished.length" class="app-table-detail__table">
                     <thead>
                       <tr><th>单号</th><th>类型</th><th>日期</th><th>边别</th><th>方向</th><th>数量(支)</th><th>被冲原单</th><th>制单人</th><th>备注</th></tr>
                     </thead>
@@ -163,91 +163,91 @@
                       <tr v-for="(f, i) in detailCache[row.orderProductId].finished" :key="i">
                         <td>{{ f.docNo || '—' }}</td>
                         <td><color-tag :seed="f.bizType || 'unknown'">{{ labelOf(FINISHED_BIZ_TYPE_OPTIONS, f.bizType) }}</color-tag></td>
-                        <td class="lg-c">{{ f.docDate || '—' }}</td>
-                        <td class="lg-c">
+                        <td class="app-table-detail__center">{{ f.docDate || '—' }}</td>
+                        <td class="app-table-detail__center">
                           <color-tag v-if="f.side" :seed="f.side">{{ sideLabel(f.side) || '—' }}</color-tag>
                           <span v-else>—</span>
                         </td>
-                        <td class="lg-c">
+                        <td class="app-table-detail__center">
                           <el-tag size="small" :type="f.direction > 0 ? 'success' : 'danger'" disable-transitions>
                             {{ f.direction > 0 ? '入库' : '出库' }}
                           </el-tag>
                         </td>
-                        <td class="lg-c">{{ f.quantity }}</td>
+                        <td class="app-table-detail__center">{{ f.quantity }}</td>
                         <td>{{ f.originDocNo || '—' }}</td>
-                        <td class="lg-c">
+                        <td class="app-table-detail__center">
                           <color-tag v-if="f.creatorName" :seed="f.creatorName">{{ f.creatorName }}</color-tag>
                           <span v-else>—</span>
                         </td>
-                        <td class="lg-memo" :title="f.remark || ''">{{ f.remark || '—' }}</td>
+                        <td class="app-table-detail__ellipsis" :title="f.remark || ''">{{ f.remark || '—' }}</td>
                       </tr>
                     </tbody>
                   </table>
-                  <div v-else class="lg-empty">暂无已确认的出入库单据</div>
+                  <div v-else class="app-table-detail__empty">暂无已确认的出入库单据</div>
                 </div>
 
-                <div class="lg-detail__sec">
-                  <div class="lg-detail__title">外发回厂流水（逐笔；卡口外轨、内轨按左/右）</div>
-                  <table v-if="detailCache[row.orderProductId].outsource.length" class="lg-grid">
+                <div class="app-table-detail__section">
+                  <div class="app-table-detail__title">外发回厂流水（逐笔；卡口外轨、内轨按左/右）</div>
+                  <table v-if="detailCache[row.orderProductId].outsource.length" class="app-table-detail__table">
                     <thead>
                       <tr><th>部件组</th><th>边别</th><th>回厂日期</th><th>加工商</th><th>表面处理</th><th v-if="colorEnabled">颜色</th><th>重量(kg)</th><th>单重(kg/支)</th><th>数量(支)</th><th>登记人</th><th>备注</th></tr>
                     </thead>
                     <tbody>
                       <tr v-for="o in detailCache[row.orderProductId].outsource" :key="o.id">
-                        <td class="lg-c">{{ partGroupLabel(o.groupType) || '—' }}</td>
-                        <td class="lg-c"><color-tag :seed="o.side || 'whole'">{{ outsourceSideText(o) }}</color-tag></td>
-                        <td class="lg-c">{{ o.backDate || '—' }}</td>
-                        <td class="lg-memo" :title="o.processorName || ''">
+                        <td class="app-table-detail__center">{{ partGroupLabel(o.groupType) || '—' }}</td>
+                        <td class="app-table-detail__center"><color-tag :seed="o.side || 'whole'">{{ outsourceSideText(o) }}</color-tag></td>
+                        <td class="app-table-detail__center">{{ o.backDate || '—' }}</td>
+                        <td class="app-table-detail__ellipsis" :title="o.processorName || ''">
                           <color-tag v-if="o.processorName" :seed="o.processorName">{{ o.processorName }}</color-tag>
                           <span v-else>—</span>
                         </td>
-                        <td class="lg-c">{{ dictLabel(surfaceDict, o.surfaceType) }}</td>
-                        <td v-if="colorEnabled" class="lg-c">{{ o.color || '—' }}</td>
-                        <td class="lg-c">{{ o.returnWeight || '—' }}</td>
-                        <td class="lg-c">{{ o.unitWeight || '—' }}</td>
-                        <td class="lg-c">{{ o.returnQty }}</td>
-                        <td class="lg-c">
+                        <td class="app-table-detail__center">{{ dictLabel(surfaceDict, o.surfaceType) }}</td>
+                        <td v-if="colorEnabled" class="app-table-detail__center">{{ o.color || '—' }}</td>
+                        <td class="app-table-detail__center">{{ o.returnWeight || '—' }}</td>
+                        <td class="app-table-detail__center">{{ o.unitWeight || '—' }}</td>
+                        <td class="app-table-detail__center">{{ o.returnQty }}</td>
+                        <td class="app-table-detail__center">
                           <color-tag v-if="o.creatorName" :seed="o.creatorName">{{ o.creatorName }}</color-tag>
                           <span v-else>—</span>
                         </td>
-                        <td class="lg-memo" :title="o.remark || ''">{{ o.remark || '—' }}</td>
+                        <td class="app-table-detail__ellipsis" :title="o.remark || ''">{{ o.remark || '—' }}</td>
                       </tr>
                     </tbody>
                   </table>
-                  <div v-else class="lg-empty">该产品下各部件组均无外发回厂记录（不需要表面处理，或尚未回厂）</div>
+                  <div v-else class="app-table-detail__empty">该产品下各部件组均无外发回厂记录（不需要表面处理，或尚未回厂）</div>
                 </div>
 
-                <div class="lg-detail__sec">
-                  <div class="lg-detail__title">装配批次</div>
-                  <table v-if="detailCache[row.orderProductId].assembly.length" class="lg-grid">
+                <div class="app-table-detail__section">
+                  <div class="app-table-detail__title">装配批次</div>
+                  <table v-if="detailCache[row.orderProductId].assembly.length" class="app-table-detail__table">
                     <thead>
                       <tr><th>#</th><th>边别</th><th>装配车间</th><th>计划开始</th><th>计划完成</th><th>实际完成</th><th>数量(支)</th><th>状态</th><th>备注</th></tr>
                     </thead>
                     <tbody>
                       <tr v-for="(a, i) in detailCache[row.orderProductId].assembly" :key="a.id">
-                        <td class="lg-c">{{ i + 1 }}</td>
-                        <td class="lg-c">
+                        <td class="app-table-detail__center">{{ i + 1 }}</td>
+                        <td class="app-table-detail__center">
                           <color-tag v-if="a.side" :seed="a.side">{{ sideLabel(a.side) || '—' }}</color-tag>
                           <span v-else>—</span>
                         </td>
-                        <td class="lg-c">
+                        <td class="app-table-detail__center">
                           <color-tag v-if="a.workshop" :seed="a.workshop">{{ dictLabel(workshopDict, a.workshop) }}</color-tag>
                           <span v-else>—</span>
                         </td>
-                        <td class="lg-c">{{ a.planStartDate || '—' }}</td>
-                        <td class="lg-c">{{ a.planDate || '—' }}</td>
-                        <td class="lg-c">{{ a.actualDate || '—' }}</td>
-                        <td class="lg-c">{{ a.qty }}</td>
-                        <td class="lg-c">
+                        <td class="app-table-detail__center">{{ a.planStartDate || '—' }}</td>
+                        <td class="app-table-detail__center">{{ a.planDate || '—' }}</td>
+                        <td class="app-table-detail__center">{{ a.actualDate || '—' }}</td>
+                        <td class="app-table-detail__center">{{ a.qty }}</td>
+                        <td class="app-table-detail__center">
                           <el-tag size="small" :type="a.completed ? 'success' : 'info'">
                             {{ a.completed ? '已完成' : '计划中' }}
                           </el-tag>
                         </td>
-                        <td class="lg-memo" :title="a.remark || ''">{{ a.remark || '—' }}</td>
+                        <td class="app-table-detail__ellipsis" :title="a.remark || ''">{{ a.remark || '—' }}</td>
                       </tr>
                     </tbody>
                   </table>
-                  <div v-else class="lg-empty">尚未录入装配批次</div>
+                  <div v-else class="app-table-detail__empty">尚未录入装配批次</div>
                 </div>
               </template>
             </div>
@@ -266,7 +266,24 @@
           <template #default="{ row }">{{ displayCustomer(row) || '—' }}</template>
         </el-table-column>
         <el-table-column prop="productionNo" label="生产单号" width="88" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.productionNo || row.orderNo || '—' }}</template>
+          <template #default="{ row }">
+            <span
+              v-if="row.productionNo || row.orderNo"
+              class="ledger-order-number"
+              @dblclick.stop.prevent="copyOrderNumber($event, row.productionNo || row.orderNo)"
+            >
+              <router-link
+                v-if="canViewOrders && row.orderId"
+                class="ledger-order-link"
+                :to="{ name: 'OrderForm', query: { id: row.orderId, mode: 'view' } }"
+                target="_blank"
+                rel="noopener"
+                @click.stop="scheduleOrderDetail"
+              >{{ row.productionNo || row.orderNo }}</router-link>
+              <template v-else>{{ row.productionNo || row.orderNo }}</template>
+            </span>
+            <span v-else>—</span>
+          </template>
         </el-table-column>
         <el-table-column label="产品代码" prop="itemNo" width="82" show-overflow-tooltip>
           <template #default="{ row }">{{ row.itemNo || row.materialCode || '—' }}</template>
@@ -385,8 +402,9 @@
 
 <script setup lang="ts">
 import { useCustomerDisplay } from '@/composables/useCustomerDisplay';
-import { computed, nextTick, onActivated, reactive, ref } from 'vue';
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, reactive, ref } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
+import { ElMessage } from 'element-plus';
 import {
   Search,
   Download,
@@ -428,6 +446,8 @@ import AppPagination from '@/components/AppPagination.vue';
 import AppStatCard from '@/components/AppStatCard.vue';
 import FilterMoreToggle from '@/components/FilterMoreToggle.vue';
 import ColorTag from '@/components/ColorTag.vue';
+import { useUserStore } from '@/stores/user';
+import { copyText } from '@/utils/clipboard';
 import { businessToday } from '@/utils/date';
 import { useDefaultDateRange } from '@/composables/useDefaultDateRange';
 
@@ -445,6 +465,8 @@ const { viewUnit: dimViewUnit, colLabel: dimColLabel, text: dimText } = useDimen
 
 const router = useRouter();
 const route = useRoute();
+const userStore = useUserStore();
+const canViewOrders = computed(() => userStore.hasPermission('order'));
 const loading = ref(false);
 const { table, getTable, loadFromTop } = useTableViewport(load);
 const resettingSort = ref(false);
@@ -651,6 +673,52 @@ const onExport = () => exportWithConfirm({
 
 onActivated(load);
 
+/* 生产单号：等待双击时不立刻导航。键盘和带修饰键的点击继续使用链接原生行为。 */
+const orderLinkTimers = new Map<HTMLAnchorElement, number>();
+
+function cancelOrderDetail(link: HTMLAnchorElement | null) {
+  if (!link) return;
+  const timer = orderLinkTimers.get(link);
+  if (timer !== undefined) window.clearTimeout(timer);
+  orderLinkTimers.delete(link);
+}
+
+function scheduleOrderDetail(event: MouseEvent) {
+  if (event.defaultPrevented || event.button !== 0 || event.detail === 0 ||
+      event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  const link = event.currentTarget;
+  if (!(link instanceof HTMLAnchorElement)) return;
+
+  event.preventDefault();
+  cancelOrderDetail(link);
+  if (event.detail > 1) return;
+
+  const href = link.href;
+  const timer = window.setTimeout(() => {
+    orderLinkTimers.delete(link);
+    if (link.isConnected && link.href === href) window.open(href, '_blank', 'noopener');
+  }, 500);
+  orderLinkTimers.set(link, timer);
+}
+
+async function copyOrderNumber(event: MouseEvent, orderNumber: string) {
+  const cell = event.currentTarget as HTMLElement;
+  cancelOrderDetail(cell.querySelector('a'));
+  try {
+    await copyText(orderNumber);
+    ElMessage.success('已复制单号');
+  } catch {
+    ElMessage.warning('无法访问剪贴板，请手动选中单号复制');
+  }
+}
+
+function cancelOrderLinks() {
+  orderLinkTimers.forEach((timer) => window.clearTimeout(timer));
+  orderLinkTimers.clear();
+}
+onDeactivated(cancelOrderLinks);
+onBeforeUnmount(cancelOrderLinks);
+
 /* ===== 展示辅助 ===== */
 /** 多值字典展示：数组逐个转中文标签后并列（无值显示 —） */
 function dictLabels(opts: Array<{ label: string; value: string }>, vs: string[] | null | undefined): string {
@@ -722,6 +790,11 @@ export default { name: 'OrderLedger' };
 }
 /* 台账字段多，主表统一收紧左右内边距；自由文本列仍保留溢出提示。 */
 :deep(.ledger-table .el-table__cell .cell) { padding: 0 6px; }
+.ledger-order-number { display: block; }
+.ledger-order-link {
+  color: #2c67c5;
+  text-decoration: none;
+}
 /* 四数列加浅底，从一堆属性列里凸显出来 */
 :deep(.col-key) { background: var(--el-fill-color-light); }
 /* 多级表头第二行信息密度较高：弱化字重并缩小一档，一级分组标题仍保持全局加粗。 */
@@ -762,61 +835,5 @@ export default { name: 'OrderLedger' };
 .num-na { color: var(--el-text-color-placeholder); }
 .num-overdue { color: var(--el-color-danger); font-weight: 600; }
 
-/* 行内展开：部件组明细 + 三段流水。用原生 table 而非 el-table——展开区是只读明细，
-   不需要排序/固定列/虚拟滚动，嵌套 el-table 反而带来对齐与性能负担。
-
-   ⚠️ 展开区**不能**用 width:100%：主表 24 列、总宽远超视口，Element Plus 的展开单元格
-   会横跨整张表，子表撑满后每列被平分出巨大空白（「1.1」「1.0」占掉一整格），完全散架。
-   按内容定宽，数据行保持单行，表头沿用全局换行规则。 */
-.lg-detail {
-  padding: 10px 16px 12px 52px;
-  min-height: 40px;
-  /* 主表横向可滚动，展开区跟着变宽；不贴住视口左侧的话，右滚就看不到明细了。
-     sticky 需要元素窄于所在单元格才有效，故配合 max-content 定宽使用。 */
-  position: sticky;
-  left: 0;
-  width: max-content;
-  min-width: 520px;
-  &__sec { margin-bottom: 14px; &:last-child { margin-bottom: 0; } }
-  &__title {
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--el-text-color-primary);
-    margin-bottom: 6px;
-    padding-left: 8px;
-    border-left: 3px solid var(--el-color-primary);
-  }
-}
-.lg-grid {
-  width: max-content;
-  max-width: 100%;
-  border-collapse: collapse;
-  font-size: 12.5px;
-  th, td {
-    border: 1px solid var(--el-border-color-lighter);
-    padding: 4px 10px;
-    text-align: left;
-  }
-  td { white-space: nowrap; }
-  th {
-    background: var(--el-fill-color-light);
-    font-weight: 600;
-    text-align: center;
-    color: var(--el-text-color-regular);
-  }
-  tbody tr:hover td { background: var(--el-fill-color-lighter); }
-  .lg-c { text-align: center; }
-  /* 自由文本（备注/加工商）单条过长会把整张表拉宽，截断并靠 title 悬浮看全文 */
-  .lg-memo {
-    max-width: 260px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-}
-.lg-empty {
-  font-size: 12.5px;
-  color: var(--el-text-color-secondary);
-  padding: 6px 8px;
-}
 :deep(.el-table td.el-table__cell) { vertical-align: middle; }
 </style>

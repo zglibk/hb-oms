@@ -43,6 +43,7 @@
 import { onMounted, ref } from 'vue';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { disableScreenKey, getScreenKeyStatus, regenerateScreenKey } from '@/api/system';
+import { copyText } from '@/utils/clipboard';
 
 const loading = ref(false);
 const busy = ref(false);
@@ -95,7 +96,7 @@ async function onDisable() {
 
 async function copyUrl() {
   try {
-    await navigator.clipboard.writeText(screenUrl.value);
+    await copyText(screenUrl.value);
     ElMessage.success('已复制');
   } catch {
     ElMessage.warning('浏览器不允许自动复制，请手动选中地址复制');

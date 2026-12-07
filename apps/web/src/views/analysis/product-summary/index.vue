@@ -119,10 +119,10 @@
             <!-- 行内展开：该产品的逐订单明细（按客户/产品反查的答案，随主行返回） -->
             <el-table-column type="expand" width="36" fixed="left">
               <template #default="{ row }">
-                <div class="lg-detail">
-                  <div class="lg-detail__sec">
-                    <div class="lg-detail__title">逐订单明细（{{ row.orders.length }} 个订单产品行）</div>
-                    <table v-if="row.orders.length" class="lg-grid">
+                <div class="app-table-detail">
+                  <div class="app-table-detail__section">
+                    <div class="app-table-detail__title">逐订单明细（{{ row.orders.length }} 个订单产品行）</div>
+                    <table v-if="row.orders.length" class="app-table-detail__table">
                       <thead>
                         <tr>
                           <th>下单日期</th><th>订单编号</th><th>客户</th><th>订单数(支)</th>
@@ -132,17 +132,17 @@
                       </thead>
                       <tbody>
                         <tr v-for="o in row.orders" :key="o.orderProductId">
-                          <td class="lg-c">{{ o.orderDate || '—' }}</td>
+                          <td class="app-table-detail__center">{{ o.orderDate || '—' }}</td>
                           <td>{{ o.productionNo || o.orderNo || '—' }}</td>
-                          <td class="lg-memo" :title="displayCustomer(o)">{{ displayCustomer(o) || '—' }}</td>
-                          <td class="lg-c">{{ o.qtyPcs }}</td>
-                          <td class="lg-c"><span class="num-ok">{{ o.inQty }}</span></td>
-                          <td class="lg-c">{{ o.outQty }}</td>
-                          <td class="lg-c"><span class="num-info">{{ o.stockQty }}</span></td>
-                          <td class="lg-c"><span :class="owedClass(o.productionOwed)">{{ o.productionOwed }}</span></td>
-                          <td class="lg-c"><span :class="owedClass(o.deliveryOwed)">{{ o.deliveryOwed }}</span></td>
-                          <td class="lg-c"><span :class="{ 'num-overdue': o.overdue }">{{ o.deliveryDate || '—' }}</span></td>
-                          <td class="lg-c">
+                          <td class="app-table-detail__ellipsis" :title="displayCustomer(o)">{{ displayCustomer(o) || '—' }}</td>
+                          <td class="app-table-detail__center">{{ o.qtyPcs }}</td>
+                          <td class="app-table-detail__center"><span class="num-ok">{{ o.inQty }}</span></td>
+                          <td class="app-table-detail__center">{{ o.outQty }}</td>
+                          <td class="app-table-detail__center"><span class="num-info">{{ o.stockQty }}</span></td>
+                          <td class="app-table-detail__center"><span :class="owedClass(o.productionOwed)">{{ o.productionOwed }}</span></td>
+                          <td class="app-table-detail__center"><span :class="owedClass(o.deliveryOwed)">{{ o.deliveryOwed }}</span></td>
+                          <td class="app-table-detail__center"><span :class="{ 'num-overdue': o.overdue }">{{ o.deliveryDate || '—' }}</span></td>
+                          <td class="app-table-detail__center">
                             <el-tag v-if="o.overdue" size="small" type="danger" disable-transitions>逾期</el-tag>
                             <el-tag v-else-if="o.deliveryOwed <= 0" size="small" type="success" disable-transitions>已交清</el-tag>
                             <el-tag v-else size="small" type="warning" disable-transitions>跟进中</el-tag>
@@ -316,10 +316,10 @@
             <!-- 行内展开：期间内逐笔已确认单据（随主行返回） -->
             <el-table-column type="expand" width="36" fixed="left">
               <template #default="{ row }">
-                <div class="lg-detail">
-                  <div class="lg-detail__sec">
-                    <div class="lg-detail__title">期间出入库明细（{{ row.flows.length }} 笔，仅已确认单据）</div>
-                    <table v-if="row.flows.length" class="lg-grid">
+                <div class="app-table-detail">
+                  <div class="app-table-detail__section">
+                    <div class="app-table-detail__title">期间出入库明细（{{ row.flows.length }} 笔，仅已确认单据）</div>
+                    <table v-if="row.flows.length" class="app-table-detail__table">
                       <thead>
                         <tr>
                           <th>单据号</th><th>日期</th><th>类型</th><th>方向</th><th>数量(支)</th>
@@ -330,34 +330,34 @@
                       <tbody>
                         <tr v-for="(f, i) in row.flows" :key="i">
                           <td>{{ f.docNo || '—' }}</td>
-                          <td class="lg-c">{{ f.docDate || '—' }}</td>
-                          <td class="lg-c"><color-tag :seed="f.bizType">{{ labelOf(FINISHED_BIZ_TYPE_OPTIONS, f.bizType) }}</color-tag></td>
-                          <td class="lg-c">
+                          <td class="app-table-detail__center">{{ f.docDate || '—' }}</td>
+                          <td class="app-table-detail__center"><color-tag :seed="f.bizType">{{ labelOf(FINISHED_BIZ_TYPE_OPTIONS, f.bizType) }}</color-tag></td>
+                          <td class="app-table-detail__center">
                             <el-tag size="small" :type="f.direction > 0 ? 'success' : 'danger'" disable-transitions>
                               {{ f.direction > 0 ? '入库' : '出库' }}
                             </el-tag>
                           </td>
-                          <td class="lg-c">{{ f.quantity }}</td>
-                          <td class="lg-c"><color-tag :seed="f.side || 'whole'">{{ sideLabel(f.side) || '整套' }}</color-tag></td>
-                          <td class="lg-c">
+                          <td class="app-table-detail__center">{{ f.quantity }}</td>
+                          <td class="app-table-detail__center"><color-tag :seed="f.side || 'whole'">{{ sideLabel(f.side) || '整套' }}</color-tag></td>
+                          <td class="app-table-detail__center">
                             <color-tag v-if="f.surfaceType" :seed="f.surfaceType">{{ dictLabel(surfaceDict, f.surfaceType) }}</color-tag>
                             <span v-else>—</span>
                           </td>
-                          <td v-if="colorEnabled" class="lg-c">
+                          <td v-if="colorEnabled" class="app-table-detail__center">
                             <color-tag v-if="f.color" :seed="f.color">{{ f.color }}</color-tag>
                             <span v-else>—</span>
                           </td>
-                          <td class="lg-memo" :title="displayCustomer(f)">{{ displayCustomer(f) || '—' }}</td>
+                          <td class="app-table-detail__ellipsis" :title="displayCustomer(f)">{{ displayCustomer(f) || '—' }}</td>
                           <td>{{ f.productionNo || '—' }}</td>
                           <td>{{ f.originDocNo || '—' }}</td>
-                          <td class="lg-c">
+                          <td class="app-table-detail__center">
                             <color-tag v-if="f.creatorName" :seed="f.creatorName">{{ f.creatorName }}</color-tag>
                             <span v-else>—</span>
                           </td>
                         </tr>
                       </tbody>
                     </table>
-                    <div v-else class="lg-empty">期间内无出入库单据（仅有期初结存）</div>
+                    <div v-else class="app-table-detail__empty">期间内无出入库单据（仅有期初结存）</div>
                   </div>
                 </div>
               </template>
@@ -766,55 +766,5 @@ export default { name: 'ProductSummary' };
 .num-over { color: var(--el-color-danger); font-weight: 600; }
 .num-overdue { color: var(--el-color-danger); font-weight: 600; }
 
-/* 行内展开：原生 table（只读明细不需要 el-table 的排序/固定列）。
-   ⚠️ sticky + max-content 是台账页踩过的坑：主表总宽远超视口，展开单元格会横跨整张表，
-   不贴住视口左侧的话右滚就看不到明细；sticky 需元素窄于所在单元格，故配合 max-content。 */
-.lg-detail {
-  padding: 10px 16px 12px 52px;
-  min-height: 40px;
-  position: sticky;
-  left: 0;
-  width: max-content;
-  min-width: 520px;
-  &__sec { margin-bottom: 14px; &:last-child { margin-bottom: 0; } }
-  &__title {
-    font-size: 13px;
-    font-weight: 600;
-    color: var(--el-text-color-primary);
-    margin-bottom: 6px;
-    padding-left: 8px;
-    border-left: 3px solid var(--el-color-primary);
-  }
-}
-.lg-grid {
-  width: max-content;
-  max-width: 100%;
-  border-collapse: collapse;
-  font-size: 12.5px;
-  th, td {
-    border: 1px solid var(--el-border-color-lighter);
-    padding: 4px 10px;
-    text-align: left;
-    white-space: nowrap;
-  }
-  th {
-    background: var(--el-fill-color-light);
-    font-weight: 600;
-    text-align: center;
-    color: var(--el-text-color-regular);
-  }
-  tbody tr:hover td { background: var(--el-fill-color-lighter); }
-  .lg-c { text-align: center; }
-  .lg-memo {
-    max-width: 260px;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-}
-.lg-empty {
-  font-size: 12.5px;
-  color: var(--el-text-color-secondary);
-  padding: 6px 8px;
-}
 :deep(.el-table td.el-table__cell) { vertical-align: middle; }
 </style>

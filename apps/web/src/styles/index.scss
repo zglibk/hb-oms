@@ -385,6 +385,62 @@ a {
   line-height: 1.25;
 }
 
+/* 业务列表的只读展开区按内容定宽，并在主表横向滚动时贴住左侧。 */
+.app-table-detail {
+  position: sticky;
+  left: 0;
+  width: max-content;
+  min-width: 520px;
+  min-height: 40px;
+  padding: 10px 16px 12px 52px;
+  font-size: var(--hb-font-size-xs);
+
+  &__section + &__section { margin-top: 14px; }
+
+  &__title {
+    margin-bottom: 6px;
+    padding-left: 8px;
+    border-left: 3px solid var(--el-color-primary);
+    color: var(--el-text-color-primary);
+    font-weight: 600;
+  }
+
+  &__table {
+    width: max-content;
+    max-width: 100%;
+    border-collapse: collapse;
+    font-size: inherit;
+
+    th, td {
+      border: 1px solid var(--el-border-color-lighter);
+      padding: 4px 10px;
+      text-align: left;
+    }
+    thead th {
+      background: var(--el-fill-color-light);
+      color: var(--el-text-color-regular);
+      font-weight: 400;
+      text-align: center;
+    }
+    td { white-space: nowrap; }
+    tbody tr:hover td { background: var(--el-fill-color-lighter); }
+    .el-tag { font-size: inherit; }
+  }
+
+  &__table &__center { text-align: center; }
+
+  &__ellipsis {
+    max-width: 260px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  &__empty {
+    padding: 6px 8px;
+    color: var(--el-text-color-secondary);
+  }
+}
+
 /* 数据行上下内边距随视口小幅变化，兼顾密度与可读性。 */
 .el-table .el-table__body td.el-table__cell {
   padding: clamp(4px, 0.25rem, 5px) 0 !important;

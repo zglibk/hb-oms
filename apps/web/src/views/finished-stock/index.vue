@@ -107,8 +107,8 @@
       >
         <el-table-column type="expand" width="36" fixed="left">
           <template #default="{ row }">
-            <div class="expand-wrap">
-              <table class="expand-grid">
+            <div class="app-table-detail">
+              <table class="app-table-detail__table">
                 <thead>
                   <!-- 原生 table 里加可选列时，<th> 与 <td> 必须挂同一个条件，否则整表错位 -->
                   <tr>
@@ -123,15 +123,15 @@
                     <td>{{ it.productionNo || '—' }}</td>
                     <td>{{ sanitizeItemCode(it.itemNo) || '—' }}</td>
                     <td>{{ it.productName || '—' }}</td>
-                    <td class="c">{{ it.dimensionText || '—' }}</td>
-                    <td class="c">{{ it.materialThickness || '—' }}</td>
-                    <td class="c">{{ groupTypeText(it) }}</td>
-                    <td class="c">{{ surfaceLabel(it.surfaceType) }}</td>
-                    <td v-if="colorEnabled" class="c">{{ it.color || '—' }}</td>
-                    <td class="c">{{ sideLabel(it.side) || '—' }}</td>
-                    <td class="c">{{ it.quantity }}</td>
-                    <td class="c">{{ it.reversedQty ?? '—' }}</td>
-                    <td>{{ it.remark || '—' }}</td>
+                    <td class="app-table-detail__center">{{ it.dimensionText || '—' }}</td>
+                    <td class="app-table-detail__center">{{ it.materialThickness || '—' }}</td>
+                    <td class="app-table-detail__center">{{ groupTypeText(it) }}</td>
+                    <td class="app-table-detail__center">{{ surfaceLabel(it.surfaceType) }}</td>
+                    <td v-if="colorEnabled" class="app-table-detail__center">{{ it.color || '—' }}</td>
+                    <td class="app-table-detail__center">{{ sideLabel(it.side) || '—' }}</td>
+                    <td class="app-table-detail__center">{{ it.quantity }}</td>
+                    <td class="app-table-detail__center">{{ it.reversedQty ?? '—' }}</td>
+                    <td class="app-table-detail__ellipsis" :title="it.remark || ''">{{ it.remark || '—' }}</td>
                   </tr>
                 </tbody>
               </table>
@@ -643,12 +643,5 @@ export default { name: 'FinishedStockList' };
 }
 :global(.finished-export-popper .el-dropdown-menu__item + .el-dropdown-menu__item) {
   margin-top: 4px;
-}
-.expand-wrap { padding: 8px 12px; }
-.expand-grid {
-  width: 100%; max-width: 1300px; border-collapse: collapse; font-size: 13px;
-  th, td { border: 1px solid var(--el-border-color); padding: 5px 10px; text-align: left; }
-  th { background: var(--el-fill-color-light); font-weight: 600; text-align: center; }
-  .c { text-align: center; }
 }
 </style>

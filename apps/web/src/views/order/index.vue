@@ -108,8 +108,8 @@
       <app-table ref="table" viewport :data="list" v-loading="loading" border stripe :page="query.page" :page-size="query.pageSize" row-key="id">
         <el-table-column type="expand" width="36" fixed="left">
           <template #default="{ row }">
-            <div class="expand-wrap">
-              <table class="expand-grid">
+            <div class="app-table-detail">
+              <table class="app-table-detail__table">
                 <thead>
                   <tr>
                     <!-- 客户图号/产品要求描述可在「系统配置 → 业务字段」全局停用，th 与 td 必须同条件 -->
@@ -131,23 +131,28 @@
                 <tbody>
                   <template v-for="p in row.products" :key="p.id">
                     <tr v-for="(g, gi) in p.partGroups" :key="g.id">
-                      <td v-if="customerDrawingNoEnabled && gi === 0" :rowspan="p.partGroups.length" class="eg-center">{{ p.customerDrawingNo || '—' }}</td>
-                      <td v-if="gi === 0" :rowspan="p.partGroups.length" class="eg-center">{{ sanitizeItemCode(p.itemNo) || '—' }}</td>
+                      <td v-if="customerDrawingNoEnabled && gi === 0" :rowspan="p.partGroups.length" class="app-table-detail__center">{{ p.customerDrawingNo || '—' }}</td>
+                      <td v-if="gi === 0" :rowspan="p.partGroups.length" class="app-table-detail__center">{{ sanitizeItemCode(p.itemNo) || '—' }}</td>
                       <td v-if="gi === 0" :rowspan="p.partGroups.length">{{ p.productName || '—' }}</td>
                       <td>
                         {{ partGroupLabel(g.groupType) || '—' }}
                         <!-- 分体出货：该行按部件组构成分体包装出货（不组装成整品），只在首组行标一次 -->
                         <el-tag v-if="p.isSplit && gi === 0" size="small" type="warning" disable-transitions>分体</el-tag>
                       </td>
-                      <td v-if="productRequirementEnabled && gi === 0" :rowspan="p.partGroups.length">{{ p.productRequirement || '—' }}</td>
-                      <td v-if="gi === 0" :rowspan="p.partGroups.length" class="eg-center">{{ dimensionText(p) }}</td>
-                      <td v-if="gi === 0" :rowspan="p.partGroups.length" class="eg-center">{{ p.orderQty }} {{ unitLabel(p.unit) }}</td>
-                      <td v-if="gi === 0" :rowspan="p.partGroups.length" class="eg-center">{{ p.qtyPcs }}</td>
-                      <td v-if="gi === 0" :rowspan="p.partGroups.length" class="eg-center">{{ dictLabel(surfaceDict, p.surfaceType) }}</td>
+                      <td
+                        v-if="productRequirementEnabled && gi === 0"
+                        :rowspan="p.partGroups.length"
+                        class="app-table-detail__ellipsis"
+                        :title="p.productRequirement || ''"
+                      >{{ p.productRequirement || '—' }}</td>
+                      <td v-if="gi === 0" :rowspan="p.partGroups.length" class="app-table-detail__center">{{ dimensionText(p) }}</td>
+                      <td v-if="gi === 0" :rowspan="p.partGroups.length" class="app-table-detail__center">{{ p.orderQty }} {{ unitLabel(p.unit) }}</td>
+                      <td v-if="gi === 0" :rowspan="p.partGroups.length" class="app-table-detail__center">{{ p.qtyPcs }}</td>
+                      <td v-if="gi === 0" :rowspan="p.partGroups.length" class="app-table-detail__center">{{ dictLabel(surfaceDict, p.surfaceType) }}</td>
                       <td>{{ partSideText(g) }}</td>
                       <td>{{ g.drawingNo || '—' }}<template v-if="g.drawingVersion"> / {{ g.drawingVersion }}</template></td>
-                      <td class="eg-center">{{ g.materialThickness || '—' }}</td>
-                      <td v-if="gi === 0" :rowspan="p.partGroups.length" class="eg-center">{{ p.deliveryDate || '—' }}</td>
+                      <td class="app-table-detail__center">{{ g.materialThickness || '—' }}</td>
+                      <td v-if="gi === 0" :rowspan="p.partGroups.length" class="app-table-detail__center">{{ p.deliveryDate || '—' }}</td>
                     </tr>
                   </template>
                 </tbody>
@@ -553,11 +558,4 @@ export default { name: 'OrderList' };
 .dim-unit-ctl { margin-left: auto; display: inline-flex; align-items: center; gap: 8px; }
 .dim-unit-label { color: var(--el-text-color-regular); white-space: nowrap; font-size: 13px; }
 .pager { margin-top: 12px; }
-.expand-wrap { padding: 8px 16px 8px 56px; }
-.expand-grid {
-  width: 100%; max-width: 1280px; border-collapse: collapse; font-size: 13px;
-  th, td { border: 1px solid var(--el-border-color); padding: 5px 10px; text-align: left; }
-  th { background: var(--el-fill-color-light); font-weight: 600; text-align: center; white-space: nowrap; }
-  .eg-center { text-align: center; }
-}
 </style>
