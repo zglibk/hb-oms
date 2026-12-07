@@ -66,6 +66,8 @@ export interface StyleSheetOptions {
   stripeColor?: string;
   /** 自动列宽，默认 true */
   autoWidth?: boolean;
+  /** 参与自动列宽的首行，默认 1；多级表头可跳过跨列的分组标题 */
+  widthFromRow?: number;
   /** 表头与数据行自动换行，并由 Excel 按内容决定行高 */
   autoRowHeight?: boolean;
   /** 自动列宽的下限 / 上限（字符数），默认 8 / 50 */
@@ -84,6 +86,7 @@ export function styleSheet(ws: ExcelJS.Worksheet, opts: StyleSheetOptions = {}):
   const stripe = opts.stripe ?? true;
   const stripeColor = opts.stripeColor ?? COLOR_STRIPE;
   const autoWidth = opts.autoWidth ?? true;
+  const widthFromRow = opts.widthFromRow ?? 1;
   const minWidth = opts.minWidth ?? 8;
   const maxWidth = opts.maxWidth ?? 50;
   const center = new Set(opts.centerColumns ?? []);
@@ -121,8 +124,10 @@ export function styleSheet(ws: ExcelJS.Worksheet, opts: StyleSheetOptions = {}):
         cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: stripeColor } };
       }
 
-      const w = displayWidth(cellText(cell.value));
-      if (w > widest[c]) widest[c] = w;
+      if (autoWidth && rowNumber >= widthFromRow) {
+        const w = displayWidth(cellText(cell.value));
+        if (w > widest[c]) widest[c] = w;
+      }
     }
     if (!autoHeight) row.height = 18;
   });

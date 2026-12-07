@@ -11,6 +11,7 @@ import {
   EXPORT_ROW_LIMIT,
   FINISHED_DOC_STATUS,
   ORDER_STATUS,
+  PRODUCT_SIDE_OPTIONS,
   formatDimension,
   formatDimensionView,
   formatProductModel,
@@ -20,6 +21,7 @@ import {
   productLevelModel,
   UNIT_OPTIONS,
   sanitizeItemCode,
+  sideLabel,
 } from '@hb-oms/shared';
 import { QueryLedgerDto } from './dto/ledger.dto';
 import { QueryOrderDto } from './dto/order.dto';
@@ -33,6 +35,8 @@ import {
 import { SystemConfigService } from '../system-config/system-config.service';
 import { dictLabeler, loadDictLabels } from '../../common/utils/dict-label.util';
 import { businessDate, businessToday } from '../../common/utils/date-range.util';
+import { createWorkbook } from '../../common/utils/excel.util';
+import { styleLedgerExportSheet } from './order-ledger-export.style';
 
 /**
  * ===== 订单跟踪台账：本系统的核心产出（设计文档 §5.1）=====
@@ -127,8 +131,12 @@ export interface LedgerRow {
   productionNo: string | null;
   /** 系统订单号：与订单管理列表一致，如 ORD260930-0020 */
   orderNo: string | null;
+  /** 客户采购单号（订单级） */
+  poNo: string | null;
   materialCode: string | null;
   itemNo: string | null;
+  /** 客户来图图号（产品级） */
+  customerDrawingNo: string | null;
   /** 订单录入的产品名称原文；手工台账「产品名称」直接取本字段 */
   productName: string | null;
   /** 产品型号：整品行 = 货号 + 类型中文组合 + 「滑轨」；分体行后缀由组构成推导（外中轨/内轨…） */
@@ -415,8 +423,9 @@ export class OrderLedgerService {
       `SELECT p.id AS orderProductId, p.order_id AS orderId, p.qty_pcs AS qtyPcs,
               o.order_no AS orderNo, o.order_date AS orderDate, o.customer_name AS customerName,
               o.salesman AS salesman, o.merchandiser AS merchandiser,
-              o.production_no AS productionNo, p.material_code AS materialCode, p.item_no AS itemNo,
-              p.product_name AS productName,
+              o.production_no AS productionNo, o.po_no AS poNo,
+              p.material_code AS materialCode, p.item_no AS itemNo,
+              p.product_name AS productName, p.customer_drawing_no AS customerDrawingNo,
               p.product_type AS productType, p.product_side AS productSide,
               p.rail_section AS railSection, p.is_split AS isSplit,
               p.dimension_raw AS dimensionRaw, p.dimension_unit AS dimensionUnit,
@@ -456,8 +465,10 @@ export class OrderLedgerService {
         customerName: r.customerName ?? null,
         productionNo: r.productionNo ?? null,
         orderNo: r.orderNo ?? null,
+        poNo: r.poNo ?? null,
         materialCode: r.materialCode ?? null,
         itemNo: r.itemNo ?? null,
+        customerDrawingNo: r.customerDrawingNo ?? null,
         productName: r.productName ?? null,
         // 产品级型号：整品行 = 货号 + 类型中文组合 + 「滑轨」；
         // 分体行后缀由组构成推导，组数据在 attachPartGroups 里才有，先给整品拼法、随后覆盖
@@ -785,16 +796,17 @@ export class OrderLedgerService {
     // 表面处理与装配车间落库的是字典值（如 spray / assembly_2），导出必须转中文
     const dict = await loadDictLabels(
       this.dataSource,
-      ['surface_type', 'assembly_workshop', 'part_group_type'],
+      ['surface_type', 'assembly_workshop', 'part_group_type', 'product_type'],
     );
     const label = dictLabeler(dict);
     const customer = await this.customerDisplay.formatter(list);
     const customerHeader = customer.hidden ? '客户代码' : '客户';
     const unitLabel = (v: string | null) =>
       UNIT_OPTIONS.find((o) => o.value === v)?.label ?? (v ?? '');
-    // 「颜色」字段停用时整列不输出——台账页也不显示，导出留一列空值只是噪音
+    // 业务字段停用时整列不输出。
     const {
       colorFieldEnabled: colorEnabled,
+      customerDrawingNoEnabled,
       inchToMm,
       dimensionViewUnit,
     } = await this.systemConfig.getFeatureFlags();
@@ -803,48 +815,52 @@ export class OrderLedgerService {
     const dimCell = (r: { dimensionMm: number | null; dimensionText: string | null }) =>
       formatDimensionView(r.dimensionMm, dimensionViewUnit, inchToMm) || r.dimensionText || '';
 
-    const wb = new ExcelJS.Workbook();
+    const wb = createWorkbook();
     const ws = wb.addWorksheet('订单跟踪台账');
 
-    type LedgerExportColumn = { header: string; width: number; group?: string };
+    type LedgerExportColumn = { header: string; group?: string };
     const columns: LedgerExportColumn[] = [
-      { header: '下单日期', width: 12 },
-      { header: '跟单员', width: 10 },
-      { header: customerHeader, width: 20 },
-      { header: '生产单号', width: 16 },
-      { header: '产品代码', width: 14 },
-      { header: '产品名称', width: 20 },
-      { header: '产品部件', width: 14 },
-      { header: dimHeader, width: 12 },
-      { header: '表面处理', width: 11 },
-      { header: '订单数量', width: 10 },
-      { header: '订单交期', width: 12 },
-      { header: '外发回厂数', width: 11 },
-      { header: '车间', width: 12, group: '组装' },
-      { header: '完成数', width: 11, group: '组装' },
-      { header: '预计完成时间', width: 13, group: '组装' },
-      { header: '订单数(支)', width: 11 },
-      { header: '已入库数', width: 10, group: '成品仓库进销存' },
-      { header: '入库时间', width: 12, group: '成品仓库进销存' },
-      { header: '未入库数', width: 10, group: '成品仓库进销存' },
-      { header: '已出货数', width: 10, group: '成品仓库进销存' },
-      { header: '出货时间', width: 12, group: '成品仓库进销存' },
-      { header: '库存数量', width: 10, group: '成品仓库进销存' },
-      { header: '状态', width: 10 },
+      { header: '下单日期' },
+      { header: '跟单员' },
+      { header: customerHeader },
+      { header: '生产单号' },
+      { header: '产品代码' },
+      { header: '产品名称' },
+      { header: '产品部件' },
+      { header: dimHeader },
+      { header: '表面处理' },
+      { header: '订单数量' },
+      { header: '订单交期' },
+      { header: '外发回厂数' },
+      { header: '车间', group: '组装' },
+      { header: '完成数', group: '组装' },
+      { header: '预计完成时间', group: '组装' },
+      { header: '订单数(支)' },
+      { header: '已入库数', group: '成品仓库进销存' },
+      { header: '入库时间', group: '成品仓库进销存' },
+      { header: '未入库数', group: '成品仓库进销存' },
+      { header: '已出货数', group: '成品仓库进销存' },
+      { header: '出货时间', group: '成品仓库进销存' },
+      { header: '库存数量', group: '成品仓库进销存' },
+      { header: '状态' },
       // 以下为系统补充追溯字段：不打断手工台账主列顺序，统一放在状态之后
-      { header: '单位', width: 7 },
-      { header: '未出货数', width: 10 },
-      { header: '业务员', width: 10 },
-      { header: '系统订单号', width: 16 },
-      { header: '客户物料编码', width: 14 },
-      ...(colorEnabled ? [{ header: '颜色', width: 10 }] : []),
-      { header: '生产图号', width: 16 },
-      { header: '版本', width: 8 },
-      { header: '料厚', width: 14 },
-      { header: '外发欠数', width: 10 },
-      { header: '最近实际完成', width: 13 },
+      { header: '单位' },
+      { header: '未出货数' },
+      { header: '业务员' },
+      { header: '系统订单号' },
+      { header: '客户物料编码' },
+      ...(colorEnabled ? [{ header: '颜色' }] : []),
+      { header: '生产图号' },
+      { header: '版本' },
+      { header: '料厚' },
+      { header: '外发欠数' },
+      { header: '最近实际完成' },
+      { header: 'PO#' },
+      ...(customerDrawingNoEnabled ? [{ header: '客户图号' }] : []),
+      { header: '产品类型' },
+      { header: '产品边别' },
+      { header: '订单产品行ID' },
     ];
-    ws.columns = columns.map((c) => ({ width: c.width }));
 
     // 手工台账是两级表头：普通列纵向合并，「组装」「成品仓库进销存」横向分组。
     // 分组列保留连续定义，便于生成稳定的合并区域；系统补充列仍按普通列处理。
@@ -869,26 +885,29 @@ export class OrderLedgerService {
       ws.mergeCells(1, start + 1, 1, end + 1);
       start = end + 1;
     }
-    [ws.getRow(1), ws.getRow(2)].forEach((head) => {
-      head.font = { bold: true };
-      head.alignment = { vertical: 'middle', horizontal: 'center' };
-      head.eachCell({ includeEmpty: true }, (cell) => {
-        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFEEF3FA' } };
-      });
-    });
-    ws.getRow(1).height = 24;
-    ws.getRow(2).height = 22;
-    ws.views = [{ state: 'frozen', ySplit: 2 }];
+    const detail = wb.addWorksheet('部件组明细');
+    const detailHeaders = [
+      '订单产品行ID', '系统订单号', '生产单号', '产品代码', '产品名称', '产品类型', '组类型',
+      '生产图号', '版本', '料厚', '边别', '部件数量(支)', '已回货(支)', '外发欠数(支)',
+    ];
+    detail.columns = detailHeaders.map((header) => ({ header }));
 
     const today = businessToday();
     list.forEach((r) => {
+      const productionNo = r.productionNo || r.orderNo || '';
+      const productCode = sanitizeItemCode(r.itemNo) || r.materialCode || '';
+      const productName = r.productName || r.productModel || '';
+      const productType = this.splitList(r.productType).map((value) => label('product_type', value)).join('/');
+      const productSide = r.socket
+        ? PRODUCT_SIDE_OPTIONS.find(({ value }) => value === r.productSide)?.label ?? ''
+        : '';
       ws.addRow([
         r.orderDate ?? '',
         r.merchandiser ?? '',
         customer.label(r),
-        r.productionNo || r.orderNo || '',
-        sanitizeItemCode(r.itemNo) || r.materialCode || '',
-        r.productName || r.productModel || '',
+        productionNo,
+        productCode,
+        productName,
         joinGroupField(r, (g) => label('part_group_type', g.groupType)),
         dimCell(r),
         label('surface_type', r.surfaceType),
@@ -919,8 +938,38 @@ export class OrderLedgerService {
         // 不外发的产品留空而不是 0——0 会被读成「已全部回厂」
         r.outsourceOwed ?? '',
         r.lastAssemblyCompletedDate ?? '',
+        r.poNo ?? '',
+        ...(customerDrawingNoEnabled ? [r.customerDrawingNo ?? ''] : []),
+        productType,
+        productSide,
+        r.orderProductId,
       ]);
+
+      // 逐组按边别列示，沿用台账展开区的数据，历史回货无法分边时欠数标记待核。
+      for (const group of r.partGroups) {
+        for (const side of group.sideProgress) {
+          const canTrackOutsource = group.outsourceOwed != null;
+          detail.addRow([
+            r.orderProductId,
+            r.orderNo ?? '',
+            productionNo,
+            productCode,
+            productName,
+            productType,
+            label('part_group_type', group.groupType),
+            group.drawingNo ?? '',
+            group.drawingVersion ?? '',
+            group.materialThickness ?? '',
+            side.legacyUnassigned ? '历史未分边' : sideLabel(side.side) || '通用',
+            side.legacyUnassigned ? '' : side.qtyPcs,
+            canTrackOutsource || side.returnedQty > 0 ? side.returnedQty : '',
+            side.outsourceOwed ?? (canTrackOutsource && !side.legacyUnassigned ? '待核' : ''),
+          ]);
+        }
+      }
     });
+    detail.autoFilter = { from: { row: 1, column: 1 }, to: { row: detail.rowCount, column: detail.columnCount } };
+    styleLedgerExportSheet(detail, detailHeaders, 1);
 
     // 注：台账主行升到产品级后，一行就是一个产品，不再有「同产品多行需跨行合并」
     // 的情况，原先的相邻行合并逻辑已随之删除。
@@ -941,13 +990,14 @@ export class OrderLedgerService {
     put('未出货数', summary.totalDeliveryOwed);
     put('库存数量', summary.totalStock);
     const totalRow = ws.addRow(cells);
-    totalRow.font = { bold: true };
-    totalRow.eachCell((cell) => {
-      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFF5F7FA' } };
-    });
+    styleLedgerExportSheet(ws, columns.map(({ header }) => header), 2, totalRow);
 
-    // 分隔符用半角，全角空格会被 eslint no-irregular-whitespace 拦下
-    ws.getCell(`A${ws.rowCount + 2}`).value = `导出时间：${today} | 导出行数：${list.length}`;
+    const footerRow = ws.rowCount + 2;
+    ws.mergeCells(footerRow, 1, footerRow, 5);
+    const footer = ws.getCell(footerRow, 1);
+    footer.value = `导出时间：${today} | 导出行数：${list.length}`;
+    footer.font = { ...ws.getCell(1, 1).font, bold: false, italic: true, color: { argb: 'FF595959' } };
+    footer.alignment = { vertical: 'middle', horizontal: 'left' };
     return Buffer.from(await wb.xlsx.writeBuffer());
   }
 
@@ -1007,12 +1057,10 @@ export class OrderLedgerService {
     const extraRows: any[] = await this.dataSource.query(
       `SELECT p.id            AS productId,
               p.product_name  AS productName,
-              p.customer_drawing_no AS customerDrawingNo,
               p.product_requirement AS productRequirement,
               p.sheet_material AS sheetMaterial,
               p.is_new_order  AS isNewOrder,
               p.remark        AS remark,
-              o.po_no         AS poNo,
               o.status        AS orderStatus
          FROM t_order_product p
          JOIN t_order o ON o.id = p.order_id
@@ -1117,11 +1165,11 @@ export class OrderLedgerService {
         f.merchandiser ?? '',
         customer.label(f),
         f.productionNo || f.orderNo || '',
-        ex.poNo ?? '',
+        f.poNo ?? '',
         sanitizeItemCode(f.itemNo),
         f.materialCode ?? '',
         ex.productName ?? '',
-        ...(cdnEnabled ? [ex.customerDrawingNo ?? ''] : []),
+        ...(cdnEnabled ? [f.customerDrawingNo ?? ''] : []),
         labels('product_type', f.productType),
         label('rail_section', f.railSection),
         ...(reqEnabled ? [ex.productRequirement ?? ''] : []),
