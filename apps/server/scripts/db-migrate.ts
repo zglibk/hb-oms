@@ -161,6 +161,7 @@ const MIGRATIONS: string[] = [
   'migration-order-editor.sql',
   // 更新日志 v1.4.0（仅数据，按版本判重以保留后台编辑结果）。
   'migration-changelog-v1.4.0.sql',
+  'migration-changelog-v1.5.0.sql',
 ];
 
 /**
