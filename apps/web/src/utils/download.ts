@@ -13,8 +13,9 @@ export async function downloadFile(
   url: string,
   params: any,
   fallbackName: string,
+  options?: { timeout?: number },
 ): Promise<void> {
-  const resp: any = await request.get(url, { params, responseType: 'blob', __raw: true } as any);
+  const resp: any = await request.get(url, { params, responseType: 'blob', __raw: true, ...options } as any);
   saveResponseFile(resp, fallbackName);
 }
 

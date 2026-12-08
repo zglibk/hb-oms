@@ -1,8 +1,9 @@
 import { orderOwnerFilter, orderOwnerId, ownedOrderSql } from '../../common/utils/order-read-scope.util';
+import { dirname } from 'node:path';
 import { CustomerDisplayService, orderCustomerCodeSql, type CustomerReference } from '../../common/services/customer-display.service';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, EntityManager, Repository } from 'typeorm';
+import { DataSource, EntityManager, Repository, SelectQueryBuilder } from 'typeorm';
 import {
   DIMENSION_UNIT,
   FINISHED_BIZ_TYPE,
@@ -84,6 +85,7 @@ import { IdempotencyService } from '../../common/services/idempotency.service';
 import { StocktakeLateService, type LateCorrection } from '../../common/services/stocktake-late.service';
 import { finishedInventoryKey, InventoryEventsService, inventorySecond, SQL_TIME_FORMAT } from '../../common/services/inventory-events.service';
 import { OrderReferenceLockService } from '../../common/services/order-reference-lock.service';
+import { stageFinishedExportSheets, writeFinishedExportWorkbook, type FinishedExportRow } from './finished-stock-export.util';
 
 /** 单据类型 → 采番前缀（设计文档 §4.7：期初走 FGO 序列） */
 function prefixOf(bizType: string): string {
@@ -111,6 +113,22 @@ type FinishedListItem = FinishedItem & {
   groupTypes: ProductSnapshot['groupTypes'];
   materialThickness: string | null;
 };
+
+type FinishedExportTrace = { itemId: number; poNo: string | null; originDocNo: string | null; occurredAt: string | null };
+
+type FinishedExportColumn = {
+  header: string;
+  pick: (row: {
+    doc: FinishedDoc;
+    item: FinishedListItem;
+    customerLabel: string;
+    reversed: number;
+    trace?: FinishedExportTrace;
+  }) => string | number;
+  alignLeft?: boolean;
+};
+
+const FINISHED_EXPORT_BATCH_SIZE = 50;
 
 const PART_TYPES = PART_TYPE_OPTIONS.map(({ value }) => value);
 const partMask = (parts: string[]) => PART_TYPES.reduce(
@@ -162,8 +180,31 @@ export class FinishedStockService {
   async findList(query: QueryFinishedDocDto, user: CurrentUserPayload) {
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? 20;
-    const qb = this.docRepo.createQueryBuilder('d');
     const owner = orderOwnerId(user);
+    const qb = await this.buildDocQuery(query, owner);
+    const [docs, total] = await qb.skip((page - 1) * pageSize).take(pageSize).getManyAndCount();
+    const byDoc = await this.loadListItems(docs.map((doc) => doc.id), owner);
+    const visibleDocs = owner === null ? docs : docs.filter((doc) => byDoc.has(doc.id));
+    const modifiable = await this.ownership.canModifyMany('finished', visibleDocs, user);
+    return {
+      list: visibleDocs.map((doc, index) => {
+        const items = byDoc.get(doc.id) ?? [];
+        return Object.assign(doc, {
+          items,
+          itemCount: items.length,
+          totalQty: items.reduce((sum, item) => sum + (item.quantity || 0), 0),
+          canModify: modifiable[index],
+        });
+      }),
+      total,
+      page,
+      pageSize,
+    };
+  }
+
+  /** 列表与导出共享单据筛选及整单归属校验。 */
+  private async buildDocQuery(query: QueryFinishedDocDto, owner: number | null, manager?: EntityManager, inchFactor?: number) {
+    const qb = (manager?.getRepository(FinishedDoc) ?? this.docRepo).createQueryBuilder('d');
     if (owner !== null) qb.andWhere(this.ownedDocSql('d.id', ':owner'), { owner });
     if (query.bizType) qb.andWhere('d.bizType = :bt', { bt: query.bizType });
     if (query.direction != null) qb.andWhere('d.direction = :dir', { dir: query.direction });
@@ -173,7 +214,7 @@ export class FinishedStockService {
     let dimensionMm = query.dimensionMm;
     if (query.dimensionInch != null) {
       if (dimensionMm != null) throw new BadRequestException('产品规格只能选择一种单位');
-      const { inchToMm } = await this.systemConfig.getFeatureFlags();
+      const inchToMm = inchFactor ?? (await this.systemConfig.getFeatureFlags()).inchToMm;
       dimensionMm = toMm(query.dimensionInch, DIMENSION_UNIT.INCH, inchToMm);
       if (dimensionMm < 1 || dimensionMm > 2147483647) throw new BadRequestException('产品规格超出可查询范围');
     }
@@ -221,19 +262,18 @@ export class FinishedStockService {
         { [key]: term },
       );
     });
-    qb.orderBy('d.id', 'DESC').skip((page - 1) * pageSize).take(pageSize);
-    const [docs, total] = await qb.getManyAndCount();
+    return qb.orderBy('d.id', 'DESC');
+  }
 
-    const docIds = docs.map((d) => d.id);
-    const items = docIds.length
-      ? await this.loadVisibleItems(docIds, owner)
-      : [];
+  private async loadListItems(docIds: number[], owner: number | null, manager?: EntityManager) {
+    const byDoc = new Map<number, FinishedListItem[]>();
+    if (!docIds.length) return byDoc;
+    const items = await this.loadVisibleItems(docIds, owner, true, manager);
     const productIds = items.map((it) => it.orderProductId);
     const [itemSnapshots, thicknessByProduct] = await Promise.all([
-      this.productSnapshot.load(null, productIds, { includeCancelledOrder: true }),
-      this.loadThicknessByProduct(productIds),
+      this.productSnapshot.load(manager ?? null, productIds, { includeCancelledOrder: true }),
+      this.loadThicknessByProduct(productIds, manager),
     ]);
-    const byDoc = new Map<number, FinishedListItem[]>();
     items.forEach((it) => {
       const arr = byDoc.get(it.docId) ?? [];
       arr.push(Object.assign(it, {
@@ -243,22 +283,7 @@ export class FinishedStockService {
       byDoc.set(it.docId, arr);
     });
 
-    const visibleDocs = owner === null ? docs : docs.filter((doc) => byDoc.has(doc.id));
-    const modifiable = await this.ownership.canModifyMany('finished', visibleDocs, user);
-    return {
-      list: visibleDocs.map((d, i) => {
-        const its = byDoc.get(d.id) ?? [];
-        return Object.assign(d, {
-          items: its,
-          itemCount: its.length,
-          totalQty: its.reduce((s, it) => s + (it.quantity || 0), 0),
-          canModify: modifiable[i],
-        });
-      }),
-      total,
-      page,
-      pageSize,
-    };
+    return byDoc;
   }
 
   /** 详情附带 `canModify` 与 `editors`，供草稿编辑页展示修改权限。 */
@@ -522,11 +547,11 @@ export class FinishedStockService {
    * 外/中/内轨料厚常不同，只取一个会漏；与台账 joinGroupField 同一写法（按组序、去重、「/」）。
    * 在 JS 里去重而不是 GROUP_CONCAT(DISTINCT … ORDER BY sort)：后者无法按非去重列排序。
    */
-  private async loadThicknessByProduct(productIds: number[]): Promise<Map<number, string>> {
+  private async loadThicknessByProduct(productIds: number[], manager?: EntityManager): Promise<Map<number, string>> {
     const map = new Map<number, string>();
     const ids = [...new Set(productIds.filter((id) => Number.isInteger(id) && id > 0))];
     if (!ids.length) return map;
-    const rows: Array<{ pid: number; t: string | null }> = await this.dataSource.query(
+    const rows: Array<{ pid: number; t: string | null }> = await (manager ?? this.dataSource).query(
       `SELECT order_product_id AS pid, TRIM(material_thickness) AS t
          FROM t_order_part_group
         WHERE order_product_id IN (${ids.map(() => '?').join(',')})
@@ -957,60 +982,28 @@ export class FinishedStockService {
 
   /* ==================== 成品库存导入 / 导出 ==================== */
 
-  /**
-   * 导出当前筛选的成品库存（结存）。
-   *
-   * **直接复用 `findBalance`，不为导出另写聚合 SQL**——两份 SQL 迟早分叉，
-   * 届时「页面 100、导出 98」最难查（同台账导出口径，§9-2e）。
-   */
-  /**
-   * 导出成品出入库记录：**一行一条明细**，单头字段（单号/类型/日期/状态…）冗余到每行。
-   *
-   * 为什么摊平而不是像装配那样分两个 Sheet：出入库单本身就是"单头几个字段 + 一堆明细"，
-   * 拿去对账时要按产品/客户筛选透视，一行一条明细才好用；单头字段重复几行不碍事。
-   *
-   * 口径**直接复用 findList**，不为导出另写一套查询——两份 SQL 迟早分叉，届时
-   * 「页面 100、导出 98」最难查（同台账导出的约定）。
-   */
-  async exportExcel(query: QueryFinishedDocDto, user: CurrentUserPayload): Promise<Buffer> {
-    const all = await this.findList({ ...query, page: 1, pageSize: EXPORT_ROW_LIMIT + 1 }, user);
-    // 摊平成明细行；上限按**明细行数**算（单据数没超但明细上万行同样撑不住）
-    const rows = all.list.flatMap((doc) => (doc.items ?? []).map((item) => ({ doc, item })));
-    // 空结果一律拒绝，不给一张只有表头的空表——拿去对账最危险（§4.3）
-    if (!rows.length) {
-      throw new BadRequestException('当前筛选条件下没有出入库记录可导出，请调整筛选条件后重试');
-    }
-    if (rows.length > EXPORT_ROW_LIMIT) {
-      throw new BadRequestException(
-        `当前筛选结果共 ${rows.length} 行明细，超过单次导出上限 ${EXPORT_ROW_LIMIT} 行，请缩小筛选范围后重试`,
-      );
-    }
-
-    const { colorFieldEnabled, dimensionViewUnit, inchToMm } =
+  /** 按列表口径整单导出。在同一读取快照中分批取数，再把明细逐行写入 Excel。 */
+  async exportExcel(query: QueryFinishedDocDto, user: CurrentUserPayload, path: string, signal?: AbortSignal): Promise<void> {
+    const { colorFieldEnabled, customerNameHidden, dimensionViewUnit, inchToMm } =
       await this.systemConfig.getFeatureFlags();
-    const itemIds = rows.map(({ item }) => item.id);
-    const [dicts, reversed, traceRows, customer] = await Promise.all([
-      loadDictLabels(this.dataSource, ['surface_type', 'assembly_workshop']),
-      this.loadReversedQty(itemIds),
-      this.loadExportTrace(itemIds),
-      this.customerDisplay.formatter(rows.map(({ item }) => item)),
-    ]);
-    const label = dictLabeler(dicts);
-    const traceByItem = new Map(traceRows.map((trace) => [Number(trace.itemId), trace]));
+    const label = dictLabeler(await loadDictLabels(this.dataSource, ['surface_type', 'assembly_workshop']));
 
     /** 选项表取中文：状态是数值、业务类型是字符串，故这里不用只收字符串的 excel.util#labelOf */
     const optionLabel = (opts: Array<{ label: string; value: any }>, v: any): string =>
       opts.find((o) => o.value === v)?.label ?? String(v ?? '');
 
-    const customerHeader = customer.hidden ? '客户代码' : '客户';
-    type Row = (typeof rows)[number];
+    const customerHeader = customerNameHidden ? '客户代码' : '客户';
     const dimHeader = dimensionViewUnit === DIMENSION_UNIT.INCH ? '规格(寸)' : '规格(mm)';
-    const columns: Array<{ header: string; pick: (r: Row) => string | number; alignLeft?: boolean }> = [
+    // 「颜色」停用时整列不输出（§5.7）。
+    const colorColumns: FinishedExportColumn[] = colorFieldEnabled
+      ? [{ header: '颜色', pick: (r) => r.item.color || '' }]
+      : [];
+    const columns: FinishedExportColumn[] = [
       { header: '单据日期', pick: (r) => String(r.doc.docDate ?? '').slice(0, 10) },
       { header: '单号', pick: (r) => r.doc.docNo },
       { header: '业务类型', pick: (r) => optionLabel(FINISHED_BIZ_TYPE_OPTIONS, r.doc.bizType) },
-      { header: customerHeader, pick: (r) => customer.label(r.item) },
-      { header: '客户PO#', pick: (r) => traceByItem.get(r.item.id)?.poNo ?? '' },
+      { header: customerHeader, pick: (r) => r.customerLabel },
+      { header: '客户PO#', pick: (r) => r.trace?.poNo ?? '' },
       { header: '生产单号', pick: (r) => r.item.productionNo || '' },
       { header: '产品代码', pick: (r) => sanitizeItemCode(r.item.itemNo) },
       { header: '产品名称', pick: (r) => r.item.productName || '', alignLeft: true },
@@ -1018,95 +1011,85 @@ export class FinishedStockService {
       // 规格跟随「系统配置 → 单位换算」的默认查看单位，与台账/总计划导出同口径
       { header: dimHeader, pick: (r) => formatDimensionView(r.item.dimensionMm, dimensionViewUnit, inchToMm) },
       { header: '表面处理', pick: (r) => label('surface_type', r.item.surfaceType) },
-      // 「颜色」停用时整列不输出（§5.7）。
-      ...(colorFieldEnabled
-        ? [{ header: '颜色', pick: (r: Row) => r.item.color || '' }]
-        : []),
+      ...colorColumns,
       { header: '边别', pick: (r) => sideLabel(r.item.side) },
       { header: '数量(支)', pick: (r) => r.item.quantity },
       { header: '方向', pick: (r) => (r.doc.direction === STOCK_DIRECTION.IN ? '入库' : '出库') },
       { header: '状态', pick: (r) => optionLabel(FINISHED_DOC_STATUS_OPTIONS, r.doc.status) },
-      { header: '已冲销(支)', pick: (r) => reversed.get(r.item.id) ?? 0 },
+      { header: '已冲销(支)', pick: (r) => r.reversed },
       { header: '料厚', pick: (r) => r.item.materialThickness ?? '' },
       { header: '批次号', pick: (r) => r.item.batchNo || '' },
       { header: '车间', pick: (r) => label('assembly_workshop', r.doc.workTeam) },
-      { header: '实际收发时间', pick: (r) => traceByItem.get(r.item.id)?.occurredAt?.slice(0, 19) ?? '' },
+      { header: '实际收发时间', pick: (r) => r.trace?.occurredAt?.slice(0, 19) ?? '' },
       { header: '订单号', pick: (r) => r.item.orderNo || '' },
       { header: '制单人', pick: (r) => r.doc.creatorName || '' },
       { header: '制单时间', pick: (r) => dateTimeText(r.doc.createdAt) },
       { header: '订单产品行ID', pick: (r) => r.item.orderProductId || '' },
       { header: '出入库明细行ID', pick: (r) => r.item.id },
-      { header: '被冲原单号', pick: (r) => traceByItem.get(r.item.id)?.originDocNo ?? '' },
+      { header: '被冲原单号', pick: (r) => r.trace?.originDocNo ?? '' },
       { header: '被冲原明细行ID', pick: (r) => r.item.originItemId ?? '' },
       { header: '明细备注', pick: (r) => r.item.remark || '', alignLeft: true },
       { header: '单据备注', pick: (r) => r.doc.remark || '', alignLeft: true },
     ];
-    const centerColumns = columns.flatMap((column, index) => column.alignLeft ? [] : [index + 1]);
-
-    const wb = createWorkbook();
-    const addRecordSheet = (name: string, sheetRows: Row[], direction?: number) => {
-      const ws = wb.addWorksheet(name);
-      ws.columns = columns.map((c) => ({ header: c.header }));
-
-      let totalQty = 0;
-      let totalReversed = 0;
-      let confirmedIn = 0;
-      let confirmedOut = 0;
-      for (const row of sheetRows) {
-        ws.addRow(columns.map((c) => c.pick(row)));
-        totalQty += row.item.quantity;
-        totalReversed += reversed.get(row.item.id) ?? 0;
-        if (row.doc.status !== FINISHED_DOC_STATUS.CONFIRMED) continue;
-        // 红字的方向已经反转，已冲销数量仅供追溯。
-        if (row.doc.direction === STOCK_DIRECTION.IN) confirmedIn += row.item.quantity;
-        if (row.doc.direction === STOCK_DIRECTION.OUT) confirmedOut += row.item.quantity;
-      }
-
-      // 按表头名定位合计值，兼容颜色列的显隐。
-      const quantityIndex = columns.findIndex((c) => c.header === '数量(支)');
-      const reversedIndex = columns.findIndex((c) => c.header === '已冲销(支)');
-      const addTotal = (caption: string, qty: number, reversedQty?: number) => {
-        const cells: Array<string | number> = columns.map(() => '');
-        cells[0] = caption;
-        cells[quantityIndex] = qty;
-        if (reversedQty != null) cells[reversedIndex] = reversedQty;
-        return ws.addRow(cells);
-      };
-      const sumRows = [addTotal('合计', totalQty, totalReversed)];
-      if (direction !== STOCK_DIRECTION.OUT) sumRows.push(addTotal('已确认入库合计', confirmedIn));
-      if (direction !== STOCK_DIRECTION.IN) sumRows.push(addTotal('已确认出库合计', confirmedOut));
-      if (direction == null) sumRows.push(addTotal('已确认净变动', confirmedIn - confirmedOut));
-
-      // styleSheet 必须在写完所有数据行之后调用——自动列宽要量全部单元格。
-      // 本表列多且数据密，使用比全局默认更清晰的浅蓝灰隔行色。
-      styleSheet(ws, {
-        centerColumns,
-        stripeColor: 'FFEAF2F8',
-      });
-      sumRows.forEach((row) => { row.font = { name: '等线', size: 10, bold: true }; });
-    };
-
-    if (query.exportMode === 'split') {
-      const inboundRows = rows.filter((r) => r.doc.direction === STOCK_DIRECTION.IN);
-      const outboundRows = rows.filter((r) => r.doc.direction !== STOCK_DIRECTION.IN);
-      if (inboundRows.length) addRecordSheet('入库记录', inboundRows, STOCK_DIRECTION.IN);
-      if (outboundRows.length) addRecordSheet('出库记录', outboundRows, STOCK_DIRECTION.OUT);
-    } else {
-      addRecordSheet('成品出入库记录', rows);
+    const headers = columns.map((column) => column.header);
+    const centered = new Set(columns.flatMap((column, index) => column.alignLeft ? [] : [index + 1]));
+    const owner = orderOwnerId(user);
+    const sheets = await this.dataSource.transaction('REPEATABLE READ', async (manager) => {
+      const base = await this.buildDocQuery(query, owner, manager, inchToMm);
+      const stage = (name: string, docQuery: SelectQueryBuilder<FinishedDoc>, direction?: number) => stageFinishedExportSheets(
+        dirname(path), name, direction, headers,
+        this.exportRecordBatches(docQuery, owner, manager, columns, customerNameHidden, signal), signal,
+      );
+      if (query.exportMode !== 'split') return stage('成品出入库记录', base);
+      const inbound = base.clone().andWhere('d.direction = :inboundDirection', { inboundDirection: STOCK_DIRECTION.IN });
+      const outbound = base.clone().andWhere('d.direction <> :inboundDirection', { inboundDirection: STOCK_DIRECTION.IN });
+      return [
+        ...await stage('入库记录', inbound, STOCK_DIRECTION.IN),
+        ...await stage('出库记录', outbound, STOCK_DIRECTION.OUT),
+      ];
+    });
+    if (!sheets.length) {
+      throw new BadRequestException('当前筛选条件下没有出入库记录可导出，请调整筛选条件后重试');
     }
+    await writeFinishedExportWorkbook(path, sheets, headers, centered, signal);
+  }
 
-    const buf = await wb.xlsx.writeBuffer();
-    return Buffer.from(buf);
+  private async *exportRecordBatches(
+    base: SelectQueryBuilder<FinishedDoc>, owner: number | null, manager: EntityManager,
+    columns: FinishedExportColumn[], customerNameHidden: boolean, signal?: AbortSignal,
+  ): AsyncGenerator<FinishedExportRow[]> {
+    let beforeId: number | undefined;
+    while (true) {
+      signal?.throwIfAborted();
+      const page = base.clone().take(FINISHED_EXPORT_BATCH_SIZE);
+      if (beforeId !== undefined) page.andWhere('d.id < :beforeId', { beforeId });
+      const docs = await page.getMany();
+      if (!docs.length) return;
+      beforeId = docs[docs.length - 1].id;
+      const byDoc = await this.loadListItems(docs.map((doc) => doc.id), owner, manager);
+      const items = Array.from(byDoc.values()).flat();
+      const ids = items.map((item) => item.id);
+      const [reversed, trace, customer] = await Promise.all([
+        this.loadReversedQty(ids, manager),
+        ids.length ? this.loadExportTrace(ids, manager) : [],
+        this.customerDisplay.formatter(items, false, customerNameHidden, manager),
+      ]);
+      const traceByItem = new Map(trace.map((entry): [number, FinishedExportTrace] => [Number(entry.itemId), entry]));
+      yield docs.flatMap((doc) => (byDoc.get(doc.id) ?? []).map((item) => {
+        const reversedQty = reversed.get(item.id) ?? 0;
+        const row = { doc, item, reversed: reversedQty, customerLabel: customer.label(item), trace: traceByItem.get(item.id) };
+        return {
+          values: columns.map((column) => column.pick(row)), quantity: item.quantity,
+          reversed: reversedQty, direction: doc.direction, confirmed: doc.status === FINISHED_DOC_STATUS.CONFIRMED,
+        };
+      }));
+      if (docs.length < FINISHED_EXPORT_BATCH_SIZE) return;
+    }
   }
 
   /** 只按已筛选出的明细补充订单、被冲单与实物库存事件。 */
-  private loadExportTrace(itemIds: number[]): Promise<Array<{
-    itemId: number;
-    poNo: string | null;
-    originDocNo: string | null;
-    occurredAt: string | null;
-  }>> {
-    return this.dataSource.query(
+  private loadExportTrace(itemIds: number[], manager: EntityManager): Promise<FinishedExportTrace[]> {
+    return manager.query(
       `SELECT i.id AS itemId, o.po_no AS poNo, origin.doc_no AS originDocNo,
               DATE_FORMAT(e.occurred_at, ?) AS occurredAt
          FROM t_finished_item i
@@ -2300,8 +2283,9 @@ export class FinishedStockService {
                          AND NOT ${ownedOrderSql('scope_item.order_id', parameter)})`;
   }
 
-  private async loadVisibleItems(docIds: number[], owner: number | null, bySort = true) {
-    const query = this.itemRepo.createQueryBuilder('i').where('i.docId IN (:...docIds)', { docIds });
+  private async loadVisibleItems(docIds: number[], owner: number | null, bySort = true, manager?: EntityManager) {
+    const query = (manager?.getRepository(FinishedItem) ?? this.itemRepo).createQueryBuilder('i')
+      .where('i.docId IN (:...docIds)', { docIds });
     if (owner !== null) query.andWhere(this.ownedDocSql('i.doc_id', ':owner'), { owner });
     if (bySort) query.orderBy('i.sort', 'ASC');
     return query.addOrderBy('i.id', 'ASC').getMany();

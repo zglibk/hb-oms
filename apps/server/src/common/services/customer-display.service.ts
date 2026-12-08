@@ -146,9 +146,9 @@ export class CustomerDisplayService {
     return data;
   }
 
-  async formatter(rows: readonly CustomerReference[], fallbackToName = false, hidden?: boolean) {
+  async formatter(rows: readonly CustomerReference[], fallbackToName = false, hidden?: boolean, manager?: EntityManager) {
     const useCode = hidden ?? await this.hidden();
-    const resolved = useCode ? await this.lookup(rows) : null;
+    const resolved = useCode ? await this.lookup(rows, manager) : null;
     return {
       hidden: useCode,
       label: (row: CustomerReference) => customerDisplayOf({

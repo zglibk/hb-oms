@@ -33,6 +33,8 @@ export function useExcelExport() {
     scopeText?: (count: number) => string;
     scopeHint?: string;
     emptyMessage?: string;
+    /** 默认使用通用行数上限，支持分批全量导出的接口可传 null。 */
+    rowLimit?: number | null;
     run: () => Promise<void>;
   }): Promise<void> {
     exporting.value = true;
@@ -53,9 +55,10 @@ export function useExcelExport() {
           ElMessage.warning(opts.emptyMessage ?? `当前筛选条件下没有${opts.name}记录可导出，请调整筛选条件后重试`);
           return;
         }
-        if (count > EXPORT_ROW_LIMIT) {
+        const rowLimit = opts.rowLimit === undefined ? EXPORT_ROW_LIMIT : opts.rowLimit;
+        if (rowLimit !== null && count > rowLimit) {
           ElMessage.warning(
-            `当前筛选命中 ${count} 条，超过单次导出上限 ${EXPORT_ROW_LIMIT} 条，请缩小筛选范围后重试`,
+            `当前筛选命中 ${count} 条，超过单次导出上限 ${rowLimit} 条，请缩小筛选范围后重试`,
           );
           return;
         }

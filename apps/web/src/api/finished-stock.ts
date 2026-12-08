@@ -217,13 +217,14 @@ export const getFinishedDocDetail = (id: number) =>
 
 /**
  * 导出当前筛选的出入库记录：**一行一条明细**（单头字段冗余到每行），
- * 便于按产品/客户筛选透视。服务端按明细行数计上限，超 5000 行或空结果会拒绝。
+ * 便于按产品/客户筛选透视。服务端分批导出全部命中单据，空结果会拒绝。
  */
 export const downloadFinishedDocExport = (params: FinishedDocExportQuery) =>
   downloadXlsx(
     '/api/finished-stock/export',
     params,
     params.exportMode === 'split' ? '成品出入库记录-按方向分表.xlsx' : '成品出入库记录.xlsx',
+    { timeout: 0 },
   );
 
 export interface StockBalanceQuery {

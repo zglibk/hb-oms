@@ -15,7 +15,10 @@ import {
   UseInterceptors,
 } from '@nestjs/common';
 import { FileInterceptor } from '@nestjs/platform-express';
-import { Request, Response } from 'express';
+import type { Request, Response } from 'express';
+import { mkdtemp, readdir, rmdir, unlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { FinishedStockService } from './finished-stock.service';
 import { PdfService } from '../../common/services/pdf.service';
 import {
@@ -35,7 +38,7 @@ import {
 } from '../../common/decorators/permissions.decorator';
 import { OperationLog } from '../../common/decorators/operation-log.decorator';
 import { SkipTransform } from '../../common/decorators/skip-transform.decorator';
-import { sendXlsx } from '../../common/utils/excel-response.util';
+import { sendXlsx, sendXlsxFile } from '../../common/utils/excel-response.util';
 import { CurrentUser, CurrentUserPayload } from '../../common/decorators/current-user.decorator';
 import { PrintConfigService } from '../print-config/print-config.service';
 
@@ -75,12 +78,23 @@ export class FinishedStockController {
   @RequirePermissions('finished-stock:export')
   @OperationLog('成品出入库', '导出出入库记录')
   async exportList(@Query() query: QueryFinishedDocDto, @Res() res: Response, @CurrentUser() user: CurrentUserPayload) {
-    const buffer = await this.service.exportExcel(query, user);
-    sendXlsx(
-      res,
-      buffer,
-      query.exportMode === 'split' ? '成品出入库记录-按方向分表.xlsx' : '成品出入库记录.xlsx',
-    );
+    const directory = await mkdtemp(join(tmpdir(), 'hb-oms-finished-export-'));
+    const controller = new AbortController();
+    const onClose = () => controller.abort();
+    res.once('close', onClose);
+    try {
+      if (res.destroyed) return;
+      const path = join(directory, 'export.xlsx');
+      const name = query.exportMode === 'split' ? '成品出入库记录-按方向分表.xlsx' : '成品出入库记录.xlsx';
+      await this.service.exportExcel(query, user, path, controller.signal);
+      if (!res.destroyed) await sendXlsxFile(res, path, name);
+    } catch (error) {
+      if (!res.destroyed) throw error;
+    } finally {
+      res.off('close', onClose);
+      await Promise.all((await readdir(directory)).map((name) => unlink(join(directory, name))));
+      await rmdir(directory);
+    }
   }
 
   /** 成品库存（结存查询）；注册在 :id 之前，避免被参数路由拦截 */

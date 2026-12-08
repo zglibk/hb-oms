@@ -57,6 +57,14 @@ function cellText(value: ExcelJS.CellValue): string {
   return String(value);
 }
 
+export function excelCellWidth(value: ExcelJS.CellValue): number {
+  return displayWidth(cellText(value));
+}
+
+export function excelColumnWidth(widest: number, min = 8, max = 50): number {
+  return Math.min(max, Math.max(min, widest + 2));
+}
+
 export interface StyleSheetOptions {
   /** 表头所在行号，默认 1；传 0 表示无表头（如「填写说明」页），此时不冻结、不隔行 */
   headerRow?: number;
@@ -75,6 +83,26 @@ export interface StyleSheetOptions {
   maxWidth?: number;
   /** 需要居中的列号（1 基），一般给数量、状态这类短列 */
   centerColumns?: number[];
+}
+
+/** 普通与流式工作表共用行样式。流式写入时在提交单行前调用。 */
+export function styleExcelRow(
+  row: ExcelJS.Row,
+  colCount: number,
+  center: ReadonlySet<number>,
+  options: { header?: boolean; bold?: boolean; wrapText?: boolean; stripeColor?: string },
+): void {
+  const { header = false, bold = header, wrapText = false, stripeColor } = options;
+  for (let c = 1; c <= colCount; c += 1) {
+    const cell = row.getCell(c);
+    cell.font = { name: FONT_NAME, size: FONT_SIZE, bold };
+    cell.border = THIN_BORDER;
+    cell.alignment = { vertical: 'middle', horizontal: header || center.has(c) ? 'center' : 'left', wrapText };
+    if (header || stripeColor) {
+      cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: header ? COLOR_HEADER : stripeColor } };
+    }
+  }
+  if (!wrapText) row.height = 18;
 }
 
 /**
@@ -108,34 +136,18 @@ export function styleSheet(ws: ExcelJS.Worksheet, opts: StyleSheetOptions = {}):
     // 数据行从 headerRow+1 起算，第 1、3、5… 条数据填灰（与表头之间留一条白，视觉上更分得开）
     const isStripe = stripe && headerRow > 0 && !isHeader && (rowNumber - headerRow) % 2 === 0;
 
-    for (let c = 1; c <= colCount; c += 1) {
-      const cell = row.getCell(c);
-      cell.font = { name: FONT_NAME, size: FONT_SIZE, bold: isHeader };
-      // 边框只铺有效内容区（eachRow 跳过空行、循环上限是 columnCount），空白区保持干净
-      cell.border = THIN_BORDER;
-      cell.alignment = {
-        vertical: 'middle',
-        horizontal: isHeader || center.has(c) ? 'center' : 'left',
-        wrapText: autoHeight,
-      };
-      if (isHeader) {
-        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: COLOR_HEADER } };
-      } else if (isStripe) {
-        cell.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: stripeColor } };
-      }
-
-      if (autoWidth && rowNumber >= widthFromRow) {
-        const w = displayWidth(cellText(cell.value));
-        if (w > widest[c]) widest[c] = w;
+    styleExcelRow(row, colCount, center, { header: isHeader, wrapText: autoHeight, stripeColor: isStripe ? stripeColor : undefined });
+    if (autoWidth && rowNumber >= widthFromRow) {
+      for (let c = 1; c <= colCount; c += 1) {
+        widest[c] = Math.max(widest[c], excelCellWidth(row.getCell(c).value));
       }
     }
-    if (!autoHeight) row.height = 18;
   });
 
   if (autoWidth) {
     for (let c = 1; c <= colCount; c += 1) {
       // +2 给左右留白，否则内容会贴着边框
-      ws.getColumn(c).width = Math.min(maxWidth, Math.max(minWidth, widest[c] + 2));
+      ws.getColumn(c).width = excelColumnWidth(widest[c], minWidth, maxWidth);
     }
   }
 }
