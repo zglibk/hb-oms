@@ -12,9 +12,9 @@ import {
   ORDER_STATUS,
   formatDimension,
   formatDimensionView,
+  hasSocket,
   productLevelModel,
   railSectionLabel,
-  sideLabel,
 } from '@hb-oms/shared';
 import { OrderLedgerService, joinGroupField } from './order-ledger.service';
 import { QueryPeriodSummaryDto, QueryProductSummaryDto } from './dto/product-summary.dto';
@@ -27,7 +27,8 @@ import {
 } from './order-owed.util';
 import { SystemConfigService } from '../system-config/system-config.service';
 import { dictLabeler, loadDictLabels } from '../../common/utils/dict-label.util';
-import { createWorkbook, labelOf, styleSheet } from '../../common/utils/excel.util';
+import { labelOf } from '../../common/utils/excel.util';
+import { createReconciliationSheet, exportProductSide, exportRecordSide, finishReconciliationSheet } from '../../common/utils/reconciliation-export.util';
 import { businessDate } from '../../common/utils/date-range.util';
 import { SQL_TIME_FORMAT } from '../../common/services/inventory-events.service';
 
@@ -37,6 +38,7 @@ const ADJUSTMENT_FAMILY_PARAMS = [
   FINISHED_BIZ_TYPE.STOCKTAKE_GAIN, FINISHED_BIZ_TYPE.STOCKTAKE_LOSS, FINISHED_BIZ_TYPE.REVERSAL,
   FINISHED_BIZ_TYPE.STOCKTAKE_GAIN, FINISHED_BIZ_TYPE.STOCKTAKE_LOSS,
 ];
+const SUMMARY_TRACE_HEADERS = ['客户PO#', '系统订单号', '订单产品行ID'];
 
 /**
  * ===== 产品汇总查询（财务需求，2026-08-14）=====
@@ -74,6 +76,9 @@ export interface SummaryOrderRow {
   productionNo: string | null;
   orderNo: string | null;
   poNo?: string | null;
+  itemNo?: string | null;
+  productName?: string | null;
+  productSideLabel?: string;
   customerName: string | null;
   qtyPcs: number;
   inQty: number;
@@ -138,6 +143,10 @@ export interface PeriodFlowRow {
     productionNo: string | null;
     orderNo: string | null;
     poNo: string | null;
+    itemNo: string | null;
+    productName: string | null;
+    productSideLabel: string;
+    recordSideLabel: string;
     occurredAt: string | null;
     surfaceType: string | null;
     color: string | null;
@@ -259,7 +268,12 @@ export class ProductSummaryService {
         orderDate: r.orderDate,
         productionNo: r.productionNo,
         orderNo: r.orderNo,
-        ...(forExport ? { poNo: r.poNo } : {}),
+        ...(forExport ? {
+          poNo: r.poNo,
+          itemNo: r.itemNo,
+          productName: r.productName,
+          productSideLabel: exportProductSide(r.socket, r.productSide),
+        } : {}),
         customerName: r.customerName,
         qtyPcs: r.qtyPcs,
         inQty: r.inQty,
@@ -431,7 +445,7 @@ export class ProductSummaryService {
               p.dimension_unit AS dimensionUnit,
               p.surface_type AS surfaceType, p.color AS color,
               o.customer_name AS customerName, o.production_no AS productionNo,
-              o.order_no AS orderNo${forExport ? ', o.po_no AS poNo' : ''}
+              o.order_no AS orderNo${forExport ? ', o.po_no AS poNo, p.product_side AS productSide' : ''}
          FROM t_order_product p
          JOIN t_order o ON o.id = p.order_id
         WHERE ${prodWhere.join(' AND ')}`,
@@ -463,6 +477,10 @@ export class ProductSummaryService {
       productionNo: string | null;
       orderNo: string | null;
       poNo: string | null;
+      itemNo: string | null;
+      productName: string | null;
+      socket: boolean;
+      productSideLabel: string;
       surfaceType: string | null;
       color: string | null;
     }
@@ -472,11 +490,16 @@ export class ProductSummaryService {
       const pid = Number(p.pid);
       const flow = flowByPid.get(pid);
       if (!flow) continue;
+      const socket = forExport && hasSocket(p.productType);
       prodInfoByPid.set(pid, {
         customerName: p.customerName ?? null,
         productionNo: p.productionNo ?? null,
         orderNo: p.orderNo ?? null,
         poNo: p.poNo ?? null,
+        itemNo: p.itemNo ?? null,
+        productName: p.productName ?? null,
+        socket,
+        productSideLabel: exportProductSide(socket, p.productSide),
         surfaceType: p.surfaceType ?? null,
         color: p.color ?? null,
       });
@@ -625,6 +648,10 @@ export class ProductSummaryService {
               productionNo: info?.productionNo ?? null,
               orderNo: info?.orderNo ?? null,
               poNo: info?.poNo ?? null,
+              itemNo: info?.itemNo ?? null,
+              productName: info?.productName ?? null,
+              productSideLabel: info?.productSideLabel ?? '',
+              recordSideLabel: exportRecordSide(!!info?.socket, d.side),
               occurredAt: d.occurredAt ?? null,
               surfaceType: d.snapshotSurfaceType ?? null,
               color: d.snapshotColor ?? null,
@@ -644,11 +671,10 @@ export class ProductSummaryService {
     };
   }
 
-  /* ==================== 导出（装配记录导出的双 Sheet 模式） ==================== */
+  /* ==================== 单表对账导出 ==================== */
 
-  /** Tab1 导出：Sheet1 产品汇总 + Sheet2 订单明细 */
   async exportSummary(query: QueryProductSummaryDto, user: CurrentUserPayload): Promise<Buffer> {
-    // 台账行上限 5000 已在 findSummary 内拦截，聚合行数 ≤ 台账行数，无需再限
+    // 订单产品行上限已由 findSummary 校验。
     const { list, summary } = await this.findSummary({
       ...query,
       page: 1,
@@ -660,145 +686,84 @@ export class ProductSummaryService {
 
     const label = dictLabeler(await loadDictLabels(this.dataSource, ['surface_type']));
     const { colorEnabled, dimHeader, dimCell } = await this.exportContext();
-
-    const wb = createWorkbook();
-
-    /* ---------- Sheet1：产品汇总（一行 = 一种相同产品） ---------- */
     const customer = await this.customerDisplay.formatter(list.flatMap((row) => row.orders));
     const customerHeader = customer.hidden ? '客户代码' : '客户';
-    const ws = wb.addWorksheet('产品汇总');
-    const columns: Array<{ header: string }> = [
-      { header: '汇总行编号' },
-      { header: customerHeader },
-      { header: '产品代码' },
-      { header: '产品名称' },
-      { header: dimHeader },
-      { header: '节数' },
-      { header: '料厚' },
-      { header: '表面处理' },
-      ...(colorEnabled ? [{ header: '颜色' }] : []),
-      { header: '订单数' },
-      { header: '订单总数(支)' },
-      { header: '累计入库' },
-      { header: '成品欠数' },
-      { header: '累计出库' },
-      { header: '发货欠数' },
-      { header: '库存数' },
-    ];
-    ws.columns = columns.map((c) => ({ header: c.header }));
-    list.forEach((r, i) => {
-      ws.addRow([
-        i + 1,
-        customer.hidden ? [...new Set(r.orders.map(customer.label).filter(Boolean))].join('、') : r.customers.join('、'),
-        r.itemNo ?? '',
-        r.productName ?? '',
-        dimCell(r),
-        railSectionLabel(r.railSection),
-        r.thickness,
-        label('surface_type', r.surfaceType),
-        ...(colorEnabled ? [r.color ?? ''] : []),
-        r.orderCount,
-        r.qtyPcs,
-        r.inQty,
-        r.productionOwed,
-        r.outQty,
-        r.deliveryOwed,
-        r.stockQty,
-      ]);
+    const { workbook, sheet } = createReconciliationSheet('产品汇总', {
+      visible: [
+        '汇总行编号', '产品名称', '订单总数(支)', '订单数(支)', '累计入库', '订单行累计入库',
+        '累计出库', '订单行累计出库', '库存数', '订单行库存数', '成品欠数', '订单行成品欠数',
+        '发货欠数', '订单行发货欠数', '状态', customerHeader, ...SUMMARY_TRACE_HEADERS,
+        dimHeader, '料厚', '表面处理', ...(colorEnabled ? ['颜色'] : []),
+      ],
+      additional: ['节数', '订单数', '序号', '下单日期', '交期'],
     });
-    // 合计行按表头名定位——列数随「颜色」开关变化，位置写死必错位（§5.7）
-    const cells: Array<string | number> = new Array(columns.length).fill('');
-    const put = (header: string, v: string | number) => {
-      const i = columns.findIndex((c) => c.header === header);
-      if (i >= 0) cells[i] = v;
-    };
-    cells[0] = '合计';
-    put(customerHeader, `${summary.kinds} 款产品`);
-    put('订单总数(支)', summary.totalQty);
-    put('累计入库', summary.totalIn);
-    put('成品欠数', summary.totalProductionOwed);
-    put('累计出库', summary.totalOut);
-    put('发货欠数', summary.totalDeliveryOwed);
-    put('库存数', summary.totalStock);
-    const totalRow = ws.addRow(cells);
-    styleSheet(ws, {
-      centerColumns: this.centerCols(columns, [
-        '汇总行编号', '产品代码', dimHeader, '节数', '料厚', '表面处理', '颜色', '订单数',
-        '订单总数(支)', '累计入库', '成品欠数', '累计出库', '发货欠数', '库存数',
-      ]),
-    });
-    totalRow.eachCell((cell) => { cell.font = { ...cell.font, bold: true }; });
 
-    /* ---------- Sheet2：订单明细（聚合键列前置，便于筛选对应） ---------- */
-    const wsB = wb.addWorksheet('订单明细');
-    const colsB: Array<{ header: string }> = [
-      { header: '序号' },
-      { header: customerHeader },
-      { header: '产品代码' },
-      { header: '产品名称' },
-      { header: dimHeader },
-      { header: '料厚' },
-      { header: '表面处理' },
-      ...(colorEnabled ? [{ header: '颜色' }] : []),
-      { header: '下单日期' },
-      { header: '生产单号' },
-      { header: '订单数(支)' },
-      { header: '累计入库' },
-      { header: '累计出库' },
-      { header: '库存数' },
-      { header: '成品欠数' },
-      { header: '发货欠数' },
-      { header: '交期' },
-      { header: '状态' },
-      { header: '汇总行编号' },
-      { header: '系统订单号' },
-      { header: '订单产品行ID' },
-      { header: '客户PO#' },
-      { header: '节数' },
-    ];
-    wsB.columns = colsB.map((c) => ({ header: c.header }));
-    let seqB = 0;
+    let orderSeq = 0;
     list.forEach((r, i) => {
-      r.orders.forEach((o) => {
-        seqB += 1;
-        wsB.addRow([
-          seqB,
-          customer.label(o),
-          r.itemNo ?? '',
-          r.productName ?? '',
-          dimCell(r),
-          r.thickness,
-          label('surface_type', r.surfaceType),
-          ...(colorEnabled ? [r.color ?? ''] : []),
-          o.orderDate ?? '',
-          o.productionNo ?? '',
-          o.qtyPcs,
-          o.inQty,
-          o.outQty,
-          o.stockQty,
-          o.productionOwed,
-          o.deliveryOwed,
-          o.deliveryDate ?? '',
-          o.overdue ? '逾期' : o.deliveryOwed <= 0 ? '已交清' : '跟进中',
-          i + 1,
-          o.orderNo ?? '',
-          o.orderProductId,
-          o.poNo ?? '',
-          railSectionLabel(r.railSection),
-        ]);
+      const identity = {
+        汇总行编号: i + 1,
+        [dimHeader]: dimCell(r),
+        节数: railSectionLabel(r.railSection),
+        料厚: r.thickness,
+        表面处理: label('surface_type', r.surfaceType),
+        颜色: r.color,
+      };
+      const customers = customer.hidden
+        ? [...new Set(r.orders.map(customer.label).filter(Boolean))]
+        : r.customers;
+      sheet.addRow({
+        ...identity,
+        行类型: '产品汇总',
+        [customerHeader]: customers.join('、'),
+        产品代码: r.itemNo,
+        产品名称: r.productName,
+        订单数: r.orderCount,
+        '订单总数(支)': r.qtyPcs,
+        累计入库: r.inQty,
+        成品欠数: r.productionOwed,
+        累计出库: r.outQty,
+        发货欠数: r.deliveryOwed,
+        库存数: r.stockQty,
       });
-    });
-    styleSheet(wsB, {
-      centerColumns: this.centerCols(colsB, [
-        '序号', '产品代码', dimHeader, '料厚', '表面处理', '颜色', '下单日期', '订单数(支)',
-        '累计入库', '累计出库', '库存数', '成品欠数', '发货欠数', '交期', '状态', '汇总行编号', '订单产品行ID', '节数',
-      ]),
-    });
 
-    return Buffer.from(await wb.xlsx.writeBuffer());
+      for (const o of r.orders) {
+        orderSeq += 1;
+        sheet.addRow({
+          ...identity,
+          行类型: '订单明细',
+          序号: orderSeq,
+          生产单号: o.productionNo,
+          系统订单号: o.orderNo,
+          '客户PO#': o.poNo,
+          订单产品行ID: o.orderProductId,
+          [customerHeader]: customer.label(o),
+          产品代码: o.itemNo,
+          产品名称: o.productName,
+          产品边别: o.productSideLabel,
+          下单日期: o.orderDate,
+          '订单数(支)': o.qtyPcs,
+          订单行累计入库: o.inQty,
+          订单行成品欠数: o.productionOwed,
+          订单行累计出库: o.outQty,
+          订单行发货欠数: o.deliveryOwed,
+          订单行库存数: o.stockQty,
+          交期: o.deliveryDate,
+          状态: o.overdue ? '逾期' : o.deliveryOwed <= 0 ? '已交清' : '跟进中',
+        });
+      }
+    });
+    finishReconciliationSheet(sheet, '产品汇总', {
+      [customerHeader]: `${summary.kinds} 款产品`,
+      '订单总数(支)': summary.totalQty,
+      累计入库: summary.totalIn,
+      成品欠数: summary.totalProductionOwed,
+      累计出库: summary.totalOut,
+      发货欠数: summary.totalDeliveryOwed,
+      库存数: summary.totalStock,
+    });
+    return Buffer.from(await workbook.xlsx.writeBuffer());
   }
 
-  /** Tab2 导出：Sheet1 出入库汇总 + Sheet2 出入库明细 */
   async exportPeriod(query: QueryPeriodSummaryDto, user: CurrentUserPayload): Promise<Buffer> {
     const { list, total, summary } = await this.findPeriod({
       ...query,
@@ -817,160 +782,93 @@ export class ProductSummaryService {
 
     const label = dictLabeler(await loadDictLabels(this.dataSource, ['surface_type']));
     const { colorEnabled, dimHeader, dimCell } = await this.exportContext();
-
-    const wb = createWorkbook();
-
-    /* ---------- Sheet1：出入库汇总（期初 → 期间入 → 期间出 → 期末） ---------- */
     const customer = await this.customerDisplay.formatter(list.flatMap((row) => [...row.customerReferences, ...row.flows]));
     const customerHeader = customer.hidden ? '客户代码' : '客户';
-    const ws = wb.addWorksheet('出入库汇总');
-    const columns: Array<{ header: string }> = [
-      { header: '汇总行编号' },
-      { header: customerHeader },
-      { header: '产品代码' },
-      { header: '产品名称' },
-      { header: dimHeader },
-      { header: '节数' },
-      { header: '料厚' },
-      { header: '表面处理' },
-      ...(colorEnabled ? [{ header: '颜色' }] : []),
-      { header: '期初结存' },
-      { header: '期间入库' },
-      { header: '期间出库' },
-      { header: '盘点净调整' },
-      { header: '期末结存' },
-      { header: '统计开始日期' },
-      { header: '统计结束日期' },
-    ];
-    ws.columns = columns.map((c) => ({ header: c.header }));
-    list.forEach((r, i) => {
-      ws.addRow([
-        i + 1,
-        customer.hidden ? [...new Set(r.customerReferences.map(customer.label).filter(Boolean))].join('、') : r.customers.join('、'),
-        r.itemNo ?? '',
-        r.productName ?? '',
-        dimCell(r),
-        railSectionLabel(r.railSection),
-        r.thickness,
-        label('surface_type', r.surfaceType),
-        ...(colorEnabled ? [r.color ?? ''] : []),
-        r.opening,
-        r.periodIn,
-        r.periodOut,
-        r.periodAdjustment,
-        r.periodEnd,
-        query.from,
-        query.to,
-      ]);
+    const { workbook, sheet } = createReconciliationSheet('期间进销存', {
+      recordSide: '流水边别',
+      visible: [
+        '汇总行编号', '计入汇总项', '计入数量(支)', '期初结存', '期间入库', '期间出库', '盘点净调整', '期末结存',
+        '产品名称', '单据号', '单据日期', '业务类型', '方向', '数量(支)',
+        customerHeader, ...SUMMARY_TRACE_HEADERS, '统计开始日期', '统计结束日期',
+        dimHeader, '料厚', '表面处理', ...(colorEnabled ? ['颜色'] : []),
+      ],
+      additional: ['节数', '序号', '出入库明细行ID', '批次号', '被冲原单', '被冲原明细行ID', '实际收发时间', '登记人'],
     });
-    const cells: Array<string | number> = new Array(columns.length).fill('');
-    const put = (header: string, v: string | number) => {
-      const i = columns.findIndex((c) => c.header === header);
-      if (i >= 0) cells[i] = v;
-    };
-    cells[0] = '合计';
-    put(customerHeader, `${summary.kinds} 款产品`);
-    put('期初结存', summary.totalOpening);
-    put('期间入库', summary.totalIn);
-    put('期间出库', summary.totalOut);
-    put('盘点净调整', summary.totalAdjustment);
-    put('期末结存', summary.totalEnd);
-    put('统计开始日期', query.from);
-    put('统计结束日期', query.to);
-    const totalRow = ws.addRow(cells);
-    styleSheet(ws, {
-      centerColumns: this.centerCols(columns, [
-        '汇总行编号', '产品代码', dimHeader, '节数', '料厚', '表面处理', '颜色',
-        '期初结存', '期间入库', '期间出库', '盘点净调整', '期末结存', '统计开始日期', '统计结束日期',
-      ]),
-    });
-    totalRow.eachCell((cell) => { cell.font = { ...cell.font, bold: true }; });
 
-    /* ---------- Sheet2：出入库明细（期间内逐笔已确认单据） ---------- */
-    const wsB = wb.addWorksheet('出入库明细');
-    const colsB: Array<{ header: string }> = [
-      { header: '序号' },
-      { header: customerHeader },
-      { header: '产品代码' },
-      { header: '产品名称' },
-      { header: dimHeader },
-      { header: '表面处理' },
-      ...(colorEnabled ? [{ header: '颜色' }] : []),
-      { header: '单据号' },
-      { header: '单据日期' },
-      { header: '业务类型' },
-      { header: '方向' },
-      { header: '数量(支)' },
-      { header: '边别' },
-      { header: '生产单号' },
-      { header: '被冲原单' },
-      { header: '登记人' },
-      { header: '汇总行编号' },
-      { header: '系统订单号' },
-      { header: '订单产品行ID' },
-      { header: '客户PO#' },
-      { header: '节数' },
-      { header: '料厚' },
-      { header: '出入库明细行ID' },
-      { header: '批次号' },
-      { header: '被冲原明细行ID' },
-      { header: '实际收发时间' },
-      { header: '计入汇总项' },
-      { header: '计入数量(支)' },
-      { header: '统计开始日期' },
-      { header: '统计结束日期' },
-    ];
-    wsB.columns = colsB.map((c) => ({ header: c.header }));
-    let seqB = 0;
+    const period = { 统计开始日期: query.from, 统计结束日期: query.to };
+    let flowSeq = 0;
     list.forEach((r, i) => {
-      r.flows.forEach((f) => {
-        seqB += 1;
+      const identity = {
+        ...period,
+        汇总行编号: i + 1,
+        [dimHeader]: dimCell(r),
+        节数: railSectionLabel(r.railSection),
+        料厚: r.thickness,
+      };
+      const customers = customer.hidden
+        ? [...new Set(r.customerReferences.map(customer.label).filter(Boolean))]
+        : r.customers;
+      sheet.addRow({
+        ...identity,
+        行类型: '出入库汇总',
+        [customerHeader]: customers.join('、'),
+        产品代码: r.itemNo,
+        产品名称: r.productName,
+        表面处理: label('surface_type', r.surfaceType),
+        颜色: r.color,
+        期初结存: r.opening,
+        期间入库: r.periodIn,
+        期间出库: r.periodOut,
+        盘点净调整: r.periodAdjustment,
+        期末结存: r.periodEnd,
+      });
+
+      for (const f of r.flows) {
+        flowSeq += 1;
         const trace = f.exportInfo;
         const bucket = trace?.bucket;
         const netChange = f.direction * f.quantity;
-        wsB.addRow([
-          seqB,
-          customer.label(f),
-          r.itemNo ?? '',
-          r.productName ?? '',
-          dimCell(r),
-          label('surface_type', trace?.surfaceType),
-          ...(colorEnabled ? [trace?.color ?? ''] : []),
-          f.docNo ?? '',
-          f.docDate ?? '',
-          labelOf(FINISHED_BIZ_TYPE_OPTIONS, f.bizType),
-          f.direction > 0 ? '入' : '出',
-          f.quantity,
-          sideLabel(f.side),
-          trace?.productionNo ?? '',
-          f.originDocNo ?? '',
-          f.creatorName ?? '',
-          i + 1,
-          trace?.orderNo ?? '',
-          f.orderProductId,
-          trace?.poNo ?? '',
-          railSectionLabel(r.railSection),
-          r.thickness,
-          trace?.itemId ?? '',
-          trace?.batchNo ?? '',
-          trace?.originItemId ?? '',
-          trace?.occurredAt?.slice(0, 19) ?? '',
-          bucket ?? '未归类',
-          bucket ? (bucket === '期间出库' ? -netChange : netChange) : '',
-          query.from,
-          query.to,
-        ]);
-      });
+        sheet.addRow({
+          ...identity,
+          行类型: '出入库明细',
+          序号: flowSeq,
+          生产单号: trace?.productionNo,
+          系统订单号: trace?.orderNo,
+          '客户PO#': trace?.poNo,
+          订单产品行ID: f.orderProductId,
+          [customerHeader]: customer.label(f),
+          产品代码: trace?.itemNo,
+          产品名称: trace?.productName,
+          产品边别: trace?.productSideLabel,
+          流水边别: trace?.recordSideLabel,
+          表面处理: label('surface_type', trace?.surfaceType),
+          颜色: trace?.color,
+          单据号: f.docNo,
+          单据日期: f.docDate,
+          业务类型: labelOf(FINISHED_BIZ_TYPE_OPTIONS, f.bizType),
+          方向: f.direction > 0 ? '入' : '出',
+          '数量(支)': f.quantity,
+          计入汇总项: bucket ?? '未归类',
+          '计入数量(支)': bucket ? (bucket === '期间出库' ? -netChange : netChange) : null,
+          出入库明细行ID: trace?.itemId,
+          批次号: trace?.batchNo,
+          被冲原单: f.originDocNo,
+          被冲原明细行ID: trace?.originItemId,
+          实际收发时间: trace?.occurredAt?.slice(0, 19),
+          登记人: f.creatorName,
+        });
+      }
     });
-    styleSheet(wsB, {
-      centerColumns: this.centerCols(colsB, [
-        '序号', '产品代码', dimHeader, '表面处理', '颜色', '单据日期', '业务类型', '方向', '数量(支)', '边别', '登记人',
-        '汇总行编号', '订单产品行ID', '节数', '料厚', '出入库明细行ID', '被冲原明细行ID',
-        '实际收发时间', '计入汇总项', '计入数量(支)', '统计开始日期', '统计结束日期',
-      ]),
+    finishReconciliationSheet(sheet, '出入库汇总', {
+      ...period,
+      [customerHeader]: `${summary.kinds} 款产品`,
+      期初结存: summary.totalOpening,
+      期间入库: summary.totalIn,
+      期间出库: summary.totalOut,
+      盘点净调整: summary.totalAdjustment,
+      期末结存: summary.totalEnd,
     });
-
-    return Buffer.from(await wb.xlsx.writeBuffer());
+    return Buffer.from(await workbook.xlsx.writeBuffer());
   }
 
   /** 导出共用的开关上下文：颜色列显隐 + 规格列表头/取值（随系统配置的默认查看单位） */
@@ -981,13 +879,6 @@ export class ProductSummaryService {
     const dimCell = (r: { dimensionMm: number | null; dimensionText: string | null }) =>
       formatDimensionView(r.dimensionMm, dimensionViewUnit, inchToMm) || r.dimensionText || '';
     return { colorEnabled: colorFieldEnabled, dimHeader, dimCell };
-  }
-
-  /** 按表头名点名居中列（1 基列号）——列号会随「颜色」开关伸缩，不能写死 */
-  private centerCols(columns: Array<{ header: string }>, names: string[]): number[] {
-    return columns
-      .map((c, i) => (names.includes(c.header) ? i + 1 : 0))
-      .filter((i) => i > 0);
   }
 
   private dateText(v: any): string | null {

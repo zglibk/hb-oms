@@ -1,15 +1,12 @@
-import type { FillPattern, Row, Worksheet } from 'exceljs';
-import { styleSheet } from '../../common/utils/excel.util';
+import type { FillPattern, Worksheet } from 'exceljs';
 
-const HEADER_COLOR = 'FFD9D9D9';
-const HEADER_TEXT_COLOR = 'FF303030';
 const QUANTITY_HEADERS = new Set([
-  '订单数量', '订单数(支)', '外发回厂数', '外发欠数', '完成数', '已入库数', '未入库数',
+  '订单数量', '订单数(支)', '外发回厂数', '外发欠数', '组装完成数', '已入库数', '未入库数',
   '已出货数', '未出货数', '库存数量', '部件数量(支)', '已回货(支)', '外发欠数(支)',
 ]);
 const CENTERED_HEADERS = new Set([
-  '下单日期', '订单交期', '入库时间', '出货时间', '预计完成时间', '最近实际完成', '单位',
-  '跟单员', '业务员', '状态', '产品边别', '组类型', '边别', '版本', '料厚',
+  '下单日期', '订单交期', '入库时间', '出货时间', '组装预计完成时间', '最近实际完成', '单位',
+  '跟单员', '业务员', '状态', '产品边别', '组类型', '部件边别', '版本', '料厚',
 ]);
 const HIGHLIGHTS = [
   { header: '状态', text: '逾期', background: 'FFFCE4E2', foreground: 'FF982F30' },
@@ -21,58 +18,25 @@ function fill(argb: string): FillPattern {
   return { type: 'pattern', pattern: 'solid', fgColor: { argb } };
 }
 
-/** 复用通用等线与自动列宽，并统一台账主表和部件组明细的视觉口径。 */
-export function styleLedgerExportSheet(sheet: Worksheet, headers: string[], headerRows: number, total?: Row): void {
-  const centerColumns = headers.flatMap((header, index) => CENTERED_HEADERS.has(header) ? [index + 1] : []);
-  styleSheet(sheet, {
-    headerRow: headerRows,
-    widthFromRow: headerRows,
-    autoRowHeight: true,
-    centerColumns,
-  });
-
-  for (let rowNumber = 1; rowNumber <= headerRows; rowNumber += 1) {
-    const row = sheet.getRow(rowNumber);
-    row.height = rowNumber === 1 ? 24 : 22;
-    row.eachCell({ includeEmpty: true }, (cell) => {
-      // 纵向合并的普通标题和分组标题使用同一灰底，第二行分组子标题略浅。
-      const isGroupChild = rowNumber > 1 && !cell.isMerged;
-      cell.fill = fill(isGroupChild ? 'FFEDEDED' : HEADER_COLOR);
-      cell.font = { ...cell.font, bold: true, color: { argb: HEADER_TEXT_COLOR } };
-      cell.alignment = { vertical: 'middle', horizontal: 'center', wrapText: true };
-    });
-  }
-
-  // 在内容宽度上为明细表的筛选按钮和数量的千分位分隔符留出空间。
-  const filterPadding = sheet.autoFilter ? 3 : 0;
-  headers.forEach((header, index) => {
-    const column = sheet.getColumn(index + 1);
-    const isQuantity = QUANTITY_HEADERS.has(header);
-    column.width = (column.width ?? 0) + filterPadding + (isQuantity ? 2 : 0);
-    if (!isQuantity) return;
+/** 单表排版完成后，设置台账数量格式和状态提示。 */
+export function styleLedgerExportFields(sheet: Worksheet, lastDataRow: number): void {
+  for (const { key } of sheet.columns) {
+    if (!key) continue;
+    const isQuantity = QUANTITY_HEADERS.has(key);
+    if (!isQuantity && !CENTERED_HEADERS.has(key)) continue;
+    const column = sheet.getColumn(key);
+    if (isQuantity) column.width = (column.width ?? 0) + 2;
     column.eachCell((cell, rowNumber) => {
-      if (rowNumber <= headerRows) return;
-      cell.numFmt = '#,##0';
-      cell.alignment = { ...cell.alignment, horizontal: 'right' };
-    });
-  });
-
-  if (total) {
-    total.height = 23;
-    total.eachCell({ includeEmpty: true }, (cell) => {
-      cell.fill = fill('FFE3E3E3');
-      cell.font = { ...cell.font, bold: true, color: { argb: HEADER_TEXT_COLOR } };
-      cell.border = { ...cell.border, top: { style: 'thin', color: { argb: 'FFA6A6A6' } } };
+      if (rowNumber === 1) return;
+      if (isQuantity) cell.numFmt = '#,##0';
+      cell.alignment = { ...cell.alignment, horizontal: isQuantity ? 'right' : 'center' };
     });
   }
 
-  const firstDataRow = headerRows + 1;
-  const lastDataRow = total ? total.number - 1 : sheet.rowCount;
+  const firstDataRow = 2;
   if (lastDataRow < firstDataRow) return;
   for (const [ruleIndex, { header, text, background, foreground }] of HIGHLIGHTS.entries()) {
-    const index = headers.indexOf(header);
-    if (index < 0) continue;
-    const column = sheet.getColumn(index + 1).letter;
+    const column = sheet.getColumn(header).letter;
     sheet.addConditionalFormatting({
       ref: `${column}${firstDataRow}:${column}${lastDataRow}`,
       rules: [{

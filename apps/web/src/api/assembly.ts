@@ -147,7 +147,7 @@ export const getAssemblyList = (params: AssemblyQuery) =>
 
 /**
  * 导出装配记录（按当前筛选全量导出，超 5000 行会被服务端拒绝）。
- * 文件含两张表：装配汇总（一行一个产品）与装配批次明细（逐批完成记录）。
+ * 单个工作表按「行类型」区分装配汇总和装配批次。
  */
 export const downloadAssemblyExport = (params: AssemblyQuery) =>
   downloadXlsx('/api/assembly/export', params, '装配记录.xlsx');

@@ -36,12 +36,12 @@ import { CurrentUserPayload } from '../../common/decorators/current-user.decorat
 import { auditOnCreate, auditOnUpdate } from '../../common/utils/audit.util';
 import { ProductSnapshotService } from '../../common/services/product-snapshot.service';
 import { RecordOwnershipService } from '../../common/services/record-ownership.service';
-import { EXPORT_ROW_LIMIT, createWorkbook, styleSheet } from '../../common/utils/excel.util';
+import { EXPORT_ROW_LIMIT, dateTimeText } from '../../common/utils/excel.util';
+import { createReconciliationSheet, exportProductSide, exportRecordSide, finishReconciliationSheet } from '../../common/utils/reconciliation-export.util';
 import { dictLabeler, loadDictLabels } from '../../common/utils/dict-label.util';
 import {
   assertBusinessDateNotFuture,
   businessDate,
-  businessDateTime,
   businessToday,
 } from '../../common/utils/date-range.util';
 import { IdempotencyService } from '../../common/services/idempotency.service';
@@ -53,6 +53,7 @@ export interface AssemblyGroupRow {
   orderProductId: number;
   orderId: number;
   orderNo: string | null;
+  poNo?: string | null;
   customerName: string | null;
   orderDate: string | null;
   productionNo: string | null;
@@ -130,7 +131,7 @@ export class AssemblyService {
    * 排产是产品级活动——一条产线装的是整套滑轨，不会按外轨/中轨/内轨分别排，
    * 故不再按部件组铺行（2026-08-10 改）。
    */
-  async findList(query: QueryAssemblyDto, user: CurrentUserPayload) {
+  async findList(query: QueryAssemblyDto, user: CurrentUserPayload, forExport = false) {
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? 20;
 
@@ -198,6 +199,7 @@ export class AssemblyService {
               p.order_id          AS order_id,
               p.qty_pcs           AS qty_pcs,
               o.order_no          AS order_no,
+              ${forExport ? 'o.po_no AS po_no,' : ''}
               o.customer_name     AS customer_name,
               o.order_date        AS order_date,
               o.production_no     AS production_no,
@@ -240,6 +242,7 @@ export class AssemblyService {
         orderProductId: Number(r.product_id),
         orderId: Number(r.order_id),
         orderNo: r.order_no ?? null,
+        ...(forExport ? { poNo: r.po_no ?? null } : {}),
         customerName: r.customer_name ?? null,
         orderDate: this.dateText(r.order_date),
         productionNo: r.production_no ?? null,
@@ -587,16 +590,9 @@ export class AssemblyService {
 
   /* ==================== 导出 ==================== */
 
-  /**
-   * 导出装配记录（计划员用）。两张表一次给全：
-   *   Sheet1「装配汇总」——一行一个产品，对齐装配管理页的列（完成情况总览）；
-   *   Sheet2「装配批次明细」——汇总表那些产品的逐批记录（谁哪天装完了多少支）。
-   *
-   * 四数不另写聚合 SQL：直接复用 `findList`（与页面、闸门同一口径）——
-   * 另写一份迟早分叉，届时「页面 100、导出 98」最难查（§4.4）。
-   */
+  /** 装配汇总和逐批记录共用订单产品行标识及同一份 findList 汇总口径。 */
   async exportExcel(query: QueryAssemblyDto, user: CurrentUserPayload): Promise<Buffer> {
-    const all = await this.findList({ ...query, page: 1, pageSize: EXPORT_ROW_LIMIT + 1 }, user);
+    const all = await this.findList({ ...query, page: 1, pageSize: EXPORT_ROW_LIMIT + 1 }, user, true);
     if (!all.list.length) {
       throw new BadRequestException('当前筛选条件下没有装配记录可导出，请调整筛选条件后重试');
     }
@@ -606,117 +602,89 @@ export class AssemblyService {
       );
     }
 
-    const labeler = dictLabeler(await loadDictLabels(this.dataSource, ['assembly_workshop', 'surface_type']));
-
-    const wb = createWorkbook();
-
-    /* ---------- Sheet1：装配汇总（一行一个产品） ---------- */
+    const label = dictLabeler(await loadDictLabels(this.dataSource, ['assembly_workshop', 'surface_type']));
     const customer = await this.customerDisplay.formatter(all.list);
     const customerHeader = customer.hidden ? '客户代码' : '客户';
-    const ws = wb.addWorksheet('装配汇总');
-    ws.columns = [
-      { header: '订单编号' },
-      { header: customerHeader },
-      { header: '产品代码' },
-      { header: '产品名称' },
-      { header: '组类型' },
-      { header: '规格' },
-      { header: '表面处理' },
-      { header: '装配车间' },
-      { header: '订单数(支)' },
-      { header: '已排产(支)' },
-      { header: '已完成(支)' },
-      { header: '未装配(支)' },
-      { header: '生产入库(支)' },
-      { header: '销售出库(支)' },
-      { header: '批次数' },
-      { header: '装配进度' },
-      { header: '待完成计划日' },
-      { header: '最近完成日' },
-      { header: '交期' },
-      { header: '是否逾期' },
-    ];
-    for (const r of all.list) {
-      ws.addRow([
-        r.productionNo || r.orderNo || '',
-        customer.label(r),
-        sanitizeItemCode(r.itemNo),
-        r.productName || '',
-        r.groupTypeLabel || '—',
-        r.dimensionText || '',
-        labeler('surface_type', r.surfaceType) || '—',
-        r.assemblyWorkshops.map((w) => labeler('assembly_workshop', w)).join('/'),
-        r.qtyPcs,
-        r.plannedQty,
-        r.doneQty,
-        r.pendingQty,
-        r.inboundQty,
-        r.outboundQty,
-        r.batchCount,
-        this.progressText(r),
-        r.nextPlanDate || '',
-        r.lastActualDate || '',
-        r.deliveryDate || '',
-        r.overdue ? '是' : '',
-      ]);
-    }
-    styleSheet(ws, { centerColumns: [5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20] });
+    const { workbook, sheet } = createReconciliationSheet('装配记录', {
+      recordSide: '批次边别',
+      visible: [
+        '组类型', '装配数量(支)', '订单数(支)', '已排产(支)', '已完成(支)', '未装配(支)',
+        '产品名称', '装配车间', '实际完成', '状态', '生产入库(支)', '销售出库(支)', '交期', '是否逾期',
+        customerHeader, '客户PO#', '系统订单号', '订单产品行ID', '规格', '表面处理',
+      ],
+      additional: [
+        '批次数', '装配进度', '待完成计划日', '最近完成日',
+        '装配批次ID', '计划开始', '计划完成', '备注', '登记人', '登记时间',
+      ],
+    });
 
-    /* ---------- Sheet2：装配批次明细（汇总表那些产品的逐批记录） ---------- */
-    const productIds = all.list.map((r) => r.orderProductId);
-    const batches = await this.batchRepo
-      .createQueryBuilder('b')
-      .where('b.orderProductId IN (:...ids)', { ids: productIds })
-      // 完成的排前面且按完成日期倒序（计划员最关心刚装完的），未完成的沉底按计划日
+    const batches = await this.batchRepo.createQueryBuilder('b')
+      .where('b.orderProductId IN (:...ids)', { ids: all.list.map((r) => r.orderProductId) })
       .orderBy('b.actualDate', 'DESC')
       .addOrderBy('b.planDate', 'ASC')
       .addOrderBy('b.id', 'ASC')
       .getMany();
-    const productMap = new Map(all.list.map((r) => [r.orderProductId, r]));
-
-    const wsB = wb.addWorksheet('装配批次明细');
-    wsB.columns = [
-      { header: '订单编号' },
-      { header: customerHeader },
-      { header: '产品代码' },
-      { header: '产品名称' },
-      { header: '规格' },
-      { header: '边别' },
-      { header: '装配车间' },
-      { header: '计划开始' },
-      { header: '计划完成' },
-      { header: '实际完成' },
-      { header: '装配数量(支)' },
-      { header: '状态' },
-      { header: '备注' },
-      { header: '登记人' },
-      { header: '登记时间' },
-    ];
-    for (const b of batches) {
-      const p = productMap.get(b.orderProductId);
-      wsB.addRow([
-        p?.productionNo || p?.orderNo || '',
-        p ? customer.label(p) : '',
-        sanitizeItemCode(p?.itemNo),
-        p?.productName || '',
-        p?.dimensionText || '',
-        sideLabel(b.side) || '',
-        labeler('assembly_workshop', b.workshop),
-        this.dateText(b.planStartDate) || '',
-        this.dateText(b.planDate) || '',
-        this.dateText(b.actualDate) || '',
-        b.qty,
-        b.actualDate ? '已完成' : '计划中',
-        b.remark || '',
-        // 完成时间常由后来编辑补录，最后更新人即完成登记人（与装配批次页同口径）
-        b.updaterName || b.creatorName || '',
-        this.minuteText(b.updatedAt ?? b.createdAt),
-      ]);
+    const batchesByProduct = new Map<number, AssemblyBatch[]>();
+    for (const batch of batches) {
+      const productBatches = batchesByProduct.get(batch.orderProductId) ?? [];
+      productBatches.push(batch);
+      batchesByProduct.set(batch.orderProductId, productBatches);
     }
-    styleSheet(wsB, { centerColumns: [5, 6, 7, 8, 9, 10, 11, 12, 15] });
 
-    const buf = await wb.xlsx.writeBuffer();
-    return Buffer.from(buf);
+    for (const r of all.list) {
+      const identity = {
+        生产单号: r.productionNo,
+        系统订单号: r.orderNo,
+        '客户PO#': r.poNo,
+        订单产品行ID: r.orderProductId,
+        [customerHeader]: customer.label(r),
+        产品代码: sanitizeItemCode(r.itemNo),
+        产品名称: r.productName,
+        产品边别: exportProductSide(r.socket, r.productSide),
+        组类型: r.groupTypeLabel || '—',
+        规格: r.dimensionText,
+        表面处理: label('surface_type', r.surfaceType) || '—',
+        交期: r.deliveryDate,
+      };
+      sheet.addRow({
+        ...identity,
+        行类型: '装配汇总',
+        装配车间: r.assemblyWorkshops.map((w) => label('assembly_workshop', w)).join('/'),
+        '订单数(支)': r.qtyPcs,
+        '已排产(支)': r.plannedQty,
+        '已完成(支)': r.doneQty,
+        '未装配(支)': r.pendingQty,
+        '生产入库(支)': r.inboundQty,
+        '销售出库(支)': r.outboundQty,
+        批次数: r.batchCount,
+        装配进度: this.progressText(r),
+        待完成计划日: r.nextPlanDate,
+        最近完成日: r.lastActualDate,
+        是否逾期: r.overdue ? '是' : '',
+      });
+
+      for (const b of batchesByProduct.get(r.orderProductId) ?? []) {
+        sheet.addRow({
+          ...identity,
+          行类型: '装配批次',
+          批次边别: exportRecordSide(r.socket, b.side),
+          装配车间: label('assembly_workshop', b.workshop),
+          装配批次ID: b.id,
+          计划开始: this.dateText(b.planStartDate),
+          计划完成: this.dateText(b.planDate),
+          实际完成: this.dateText(b.actualDate),
+          '装配数量(支)': b.qty,
+          状态: b.actualDate ? '已完成' : '计划中',
+          备注: b.remark,
+          // 完成时间常由后来补录，按装配批次页的口径显示登记人和时间。
+          登记人: b.updaterName || b.creatorName,
+          登记时间: dateTimeText(b.updatedAt ?? b.createdAt),
+        });
+      }
+    }
+
+    finishReconciliationSheet(sheet, '装配汇总');
+    return Buffer.from(await workbook.xlsx.writeBuffer());
   }
 
   /** 产品级装配进度文案（与列表页 progressTag 同口径，超装配单独标注） */
@@ -725,12 +693,6 @@ export class AssemblyService {
     if (r.pendingQty > 0) return `装配中 ${r.doneQty}/${r.qtyPcs}`;
     if (r.pendingQty < 0) return '已装完(超)';
     return '已装完';
-  }
-
-  /** 审计时间戳 → 到分钟（导出表里精确到秒没有意义，还占列宽） */
-  private minuteText(v: any): string {
-    if (!v) return '';
-    return businessDateTime(v).slice(0, 16);
   }
 
   private dateText(v: any): string | null {

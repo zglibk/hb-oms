@@ -32,7 +32,7 @@ export class AssemblyController {
   }
 
   /**
-   * 导出装配记录（汇总 + 批次明细两张表）；@SkipTransform 返回文件流。
+   * 装配汇总和逐批明细导出为一个工作表。@SkipTransform 返回文件流。
    * 与列表同筛选条件，服务端对空结果与超限一律拒绝（不给空表、不静默截断）。
    */
   @Get('export')

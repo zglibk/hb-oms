@@ -25,7 +25,7 @@ export class ProductSummaryController {
     return this.service.findSummary(query, user);
   }
 
-  /** Tab1 导出（Sheet1 产品汇总 + Sheet2 订单明细） */
+  /** 累计产品报表在同一工作表列示产品汇总和订单明细。 */
   @Get('export')
   @RequirePermissions('product-summary:export')
   @SkipTransform()
@@ -41,7 +41,7 @@ export class ProductSummaryController {
     return this.service.findPeriod(query, user);
   }
 
-  /** Tab2 导出（Sheet1 出入库汇总 + Sheet2 出入库明细） */
+  /** 期间报表在同一工作表列示出入库汇总和出入库明细。 */
   @Get('period/export')
   @RequirePermissions('product-summary:export')
   @SkipTransform()
