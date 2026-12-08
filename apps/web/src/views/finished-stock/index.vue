@@ -1,14 +1,31 @@
 <template>
   <div class="page page--table-viewport">
-    <el-card shadow="never" class="filter-card">
-      <el-form :inline="true" class="filter-bar finished-stock-query" @submit.prevent="runKeywordSearch">
-        <el-form-item label="产品规格">
+    <el-card shadow="never" class="filter-card finished-stock-filter-card">
+      <el-form label-position="top" class="finished-stock-query" aria-label="成品出入库查询" @submit.prevent="runKeywordSearch">
+        <el-form-item label="生产单号" class="query-production-no">
+          <el-input
+            v-model="query.productionNo" maxlength="64" placeholder="模糊匹配"
+            @input="scheduleKeywordSearch" @keyup.enter="runKeywordSearch"
+          />
+        </el-form-item>
+        <el-form-item label="产品名称" class="query-product-name">
+          <el-input
+            v-model="query.productName" maxlength="128" placeholder="模糊匹配"
+            @input="scheduleKeywordSearch" @keyup.enter="runKeywordSearch"
+          />
+        </el-form-item>
+        <el-form-item label="组类型">
+          <el-select v-model="query.groupType" clearable placeholder="全部" @change="runKeywordSearch">
+            <el-option v-for="o in PRODUCT_GROUP_TYPE_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="产品规格" class="query-dimension">
           <el-input-number
             class="dimension-filter"
             :model-value="query.dimensionValue" :controls="false" :max="2147483647"
             :min="query.dimensionUnit === DIMENSION_UNIT.MM ? 1 : 0.01"
             :precision="query.dimensionUnit === DIMENSION_UNIT.MM ? 0 : undefined"
-            placeholder="全部" style="width: 96px"
+            placeholder="全部"
             @update:model-value="updateDimensionFilter" @keyup.enter="runKeywordSearch"
           >
             <template #suffix>
@@ -20,33 +37,31 @@
           </el-input-number>
         </el-form-item>
         <el-form-item label="业务类型">
-          <el-select v-model="query.bizType" clearable placeholder="全部" style="width: 96px" @change="runKeywordSearch">
+          <el-select v-model="query.bizType" clearable placeholder="全部" @change="runKeywordSearch">
             <el-option v-for="o in FINISHED_BIZ_TYPE_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
           </el-select>
         </el-form-item>
         <el-form-item label="状态">
-          <el-select v-model="query.status" clearable placeholder="全部" style="width: 82px" @change="runKeywordSearch">
+          <el-select v-model="query.status" clearable placeholder="全部" @change="runKeywordSearch">
             <el-option v-for="o in FINISHED_DOC_STATUS" :key="o.value" :label="o.label" :value="o.value" />
           </el-select>
         </el-form-item>
-        <el-form-item label="单据日期">
+        <el-form-item label="单据日期" class="query-date">
           <el-date-picker
             v-model="dateRange" type="daterange" value-format="YYYY-MM-DD"
-            start-placeholder="开始" end-placeholder="结束" style="width: 230px" @change="runKeywordSearch"
+            start-placeholder="开始" end-placeholder="结束" :single-panel="isMobile"
+            popper-class="finished-stock-date-popper" @change="runKeywordSearch"
           />
         </el-form-item>
-        <div class="keyword-actions">
-          <el-form-item label="关键字">
-            <el-input
-              v-model="query.keyword" clearable maxlength="255" style="width: 220px"
-              placeholder="多个词用空格或逗号分隔"
-              @input="scheduleKeywordSearch" @keyup.enter="runKeywordSearch"
-            />
-          </el-form-item>
-          <el-form-item>
-            <el-button size="small" type="primary" :icon="Search" @click="runKeywordSearch">查询</el-button>
-            <el-button size="small" :icon="RefreshLeft" @click="resetFilters">重置</el-button>
-          </el-form-item>
+        <el-form-item label="关键字" class="query-keyword">
+          <el-input
+            v-model="query.keyword" maxlength="255" placeholder="多个词用空格或逗号分隔"
+            @input="scheduleKeywordSearch" @keyup.enter="runKeywordSearch"
+          />
+        </el-form-item>
+        <div class="query-actions">
+          <el-button type="primary" :icon="Search" @click="runKeywordSearch">查询</el-button>
+          <el-button :icon="RefreshLeft" @click="resetFilters">重置</el-button>
         </div>
       </el-form>
     </el-card>
@@ -110,27 +125,27 @@
             <div class="app-table-detail">
               <table class="app-table-detail__table">
                 <thead>
-                  <!-- 原生 table 里加可选列时，<th> 与 <td> 必须挂同一个条件，否则整表错位 -->
                   <tr>
-                    <th>订单号</th><th>生产单号</th><th>产品代码</th><th>产品名称</th><th>规格</th><th>料厚</th><th>组类型</th>
-                    <th>表面处理</th><th v-if="colorEnabled">颜色</th>
-                    <th>边别</th><th>数量(支)</th><th>已冲销</th><th>备注</th>
+                    <th scope="col">序号</th><th scope="col">单据日期</th><th scope="col">业务类型</th>
+                    <th scope="col">单号</th><th scope="col">生产单号</th><th scope="col">产品名称</th>
+                    <th scope="col">组类型</th><th scope="col">规格</th><th scope="col">表面处理</th>
+                    <th scope="col">边别</th><th scope="col">单位</th><th scope="col">数量</th><th scope="col">备注</th>
                   </tr>
                 </thead>
                 <tbody>
-                  <tr v-for="it in row.items" :key="it.id">
-                    <td>{{ it.orderNo || '—' }}</td>
+                  <tr v-for="(it, index) in row.items" :key="it.id">
+                    <td class="app-table-detail__center">{{ index + 1 }}</td>
+                    <td class="app-table-detail__center">{{ dateText(row.docDate) }}</td>
+                    <td class="app-table-detail__center">{{ labelOf(FINISHED_BIZ_TYPE_OPTIONS, row.bizType) }}</td>
+                    <td>{{ row.docNo }}</td>
                     <td>{{ it.productionNo || '—' }}</td>
-                    <td>{{ sanitizeItemCode(it.itemNo) || '—' }}</td>
                     <td>{{ it.productName || '—' }}</td>
-                    <td class="app-table-detail__center">{{ it.dimensionText || '—' }}</td>
-                    <td class="app-table-detail__center">{{ it.materialThickness || '—' }}</td>
                     <td class="app-table-detail__center">{{ groupTypeText(it) }}</td>
+                    <td class="app-table-detail__center">{{ it.dimensionText || '—' }}</td>
                     <td class="app-table-detail__center">{{ surfaceLabel(it.surfaceType) }}</td>
-                    <td v-if="colorEnabled" class="app-table-detail__center">{{ it.color || '—' }}</td>
                     <td class="app-table-detail__center">{{ sideLabel(it.side) || '—' }}</td>
+                    <td class="app-table-detail__center">支</td>
                     <td class="app-table-detail__center">{{ it.quantity }}</td>
-                    <td class="app-table-detail__center">{{ it.reversedQty ?? '—' }}</td>
                     <td class="app-table-detail__ellipsis" :title="it.remark || ''">{{ it.remark || '—' }}</td>
                   </tr>
                 </tbody>
@@ -276,11 +291,11 @@ import {
   FINISHED_DOC_STATUS_VALUE,
   FINISHED_BIZ_TYPE,
   FINISHED_BIZ_TYPE_OPTIONS,
+  PRODUCT_GROUP_TYPE_OPTIONS,
   STOCK_DIRECTION_VALUE,
   labelOf,
   tagTypeOf,
   productGroupTypeLabel,
-  sanitizeItemCode,
   sideLabel,
 } from '@/constants/dict';
 import AppTable from '@/components/AppTable.vue';
@@ -290,14 +305,15 @@ import ColorTag from '@/components/ColorTag.vue';
 import { useDefaultDateRange } from '@/composables/useDefaultDateRange';
 import { loadDict } from '@/composables/useDict';
 import { useDebouncedSearch } from '@/composables/useDebouncedSearch';
+import { useResponsive } from '@/composables/useResponsive';
 import { useTableViewport } from '@/composables/useTableViewport';
-import { useFeatureFlags } from '@/composables/useFeatureFlags';
 import { useExcelExport } from '@/composables/useExcelExport';
-import { businessToday, formatDateTime } from '@/utils/date';
+import { businessToday, formatBusinessDate, formatDateTime } from '@/utils/date';
 import { newCreateRequestId } from '@/utils/idempotency';
 import { useFinishedStockFreeze } from './useFinishedStockFreeze';
 
 const { blocked, notice, check } = useFinishedStockFreeze();
+const { isMobile } = useResponsive();
 
 function groupTypeText(row: { groupTypes: string[]; railSection: string | null }): string {
   return productGroupTypeLabel(row.groupTypes, row.railSection) || '—';
@@ -328,8 +344,6 @@ function surfaceLabel(v: string | null): string {
   return surfaceDict.value.find((o) => o.value === v)?.label ?? v;
 }
 
-/** 「颜色」是可停用的业务字段（§5.7），停用时整列不显示 */
-const { colorEnabled } = useFeatureFlags();
 const { defaultRecentDateRange } = useDefaultDateRange();
 
 const router = useRouter();
@@ -337,11 +351,15 @@ const loading = ref(false);
 const list = ref<FinishedDocRow[]>([]);
 const total = ref(0);
 const actingId = ref<number | null>(null);
+let listRequest = 0;
 const reverseRequestIds = new Map<number, string>();
 const query = reactive({
   page: 1,
   pageSize: 20,
   keyword: '',
+  productionNo: '',
+  productName: '',
+  groupType: undefined as string | undefined,
   dimensionValue: null as number | null,
   dimensionUnit: DIMENSION_UNIT.MM as typeof DIMENSION_UNIT[keyof typeof DIMENSION_UNIT],
   bizType: undefined as string | undefined,
@@ -352,6 +370,9 @@ const dateRange = ref<[string, string] | null>(defaultRecentDateRange());
 /** 列表、导出预检、实际导出共用筛选条件。 */
 const queryFilters = () => ({
   keyword: query.keyword,
+  productionNo: query.productionNo.trim() || undefined,
+  productName: query.productName.trim() || undefined,
+  groupType: query.groupType || undefined,
   dimensionMm: query.dimensionUnit === DIMENSION_UNIT.MM && query.dimensionValue !== null
     ? Math.round(query.dimensionValue) : undefined,
   dimensionInch: query.dimensionUnit === DIMENSION_UNIT.INCH ? query.dimensionValue ?? undefined : undefined,
@@ -362,6 +383,7 @@ const queryFilters = () => ({
 });
 
 async function load() {
+  const requestId = ++listRequest;
   loading.value = true;
   try {
     const res = await getFinishedDocList({
@@ -369,10 +391,11 @@ async function load() {
       page: query.page,
       pageSize: query.pageSize,
     });
+    if (requestId !== listRequest) return;
     list.value = res.list;
     total.value = res.total;
   } finally {
-    loading.value = false;
+    if (requestId === listRequest) loading.value = false;
   }
 }
 /* ===== 导出（预检 → 确认 → 下载，走公共封装，别再自己写确认框） ===== */
@@ -408,6 +431,9 @@ function resetFilters() {
   Object.assign(query, {
     page: 1,
     keyword: '',
+    productionNo: '',
+    productName: '',
+    groupType: undefined,
     dimensionValue: null,
     dimensionUnit: DIMENSION_UNIT.MM,
     bizType: undefined,
@@ -553,7 +579,7 @@ async function onReverse(row: FinishedDocRow) {
 }
 
 function dateText(v: string | null): string {
-  return v ? String(v).slice(0, 10) : '—';
+  return formatBusinessDate(v) || '—';
 }
 
 /**
@@ -572,17 +598,58 @@ export default { name: 'FinishedStockList' };
 </script>
 
 <style scoped lang="scss">
+.finished-stock-filter-card :deep(.el-card__body) {
+  container: finished-stock-filters / inline-size;
+}
+
 .finished-stock-query {
-  column-gap: var(--hb-space-md);
-  :deep(.el-form-item) { margin-inline-end: 0; }
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--hb-space-sm) var(--hb-space-md);
+
+  :deep(.el-form-item) { min-width: 0; margin: 0; flex-direction: column; align-items: stretch; }
+  :deep(.el-form-item__label) { height: auto; margin-bottom: 4px; padding: 0; line-height: 1.25; }
+  :deep(.el-form-item__content) { width: 100%; }
+  :deep(.el-input-number) { width: 100%; }
+  :deep(.el-range-editor) { flex: 1; min-width: 0; }
 }
-.keyword-actions {
+
+.query-date, .query-keyword, .query-actions { grid-column: 1 / -1; }
+.query-actions {
   display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: var(--hb-space-sm) var(--hb-space-xl);
-  margin-inline-start: auto;
+  align-self: end;
+  justify-content: flex-end;
+  gap: var(--hb-space-sm);
+
+  :deep(.el-button) { height: var(--el-component-size-small); margin: 0; }
 }
+
+@container finished-stock-filters (min-width: 640px) {
+  .finished-stock-query { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .query-date, .query-keyword, .query-actions { grid-column: auto; }
+}
+
+@container finished-stock-filters (min-width: 900px) {
+  .finished-stock-query { grid-template-columns: repeat(12, minmax(0, 1fr)); }
+  .finished-stock-query > * { grid-column: span 2; }
+  .finished-stock-query > :is(.query-production-no, .query-dimension, .query-date, .query-keyword) { grid-column: span 3; }
+  .finished-stock-query > .query-product-name { grid-column: span 4; }
+}
+
+@container finished-stock-filters (min-width: 1180px) {
+  .finished-stock-query {
+    grid-template-columns:
+      minmax(96px, 1fr) minmax(118px, 1.35fr) minmax(80px, .75fr) minmax(90px, .8fr)
+      minmax(92px, .8fr) minmax(75px, .65fr) minmax(210px, 1.6fr) minmax(156px, 1.5fr) auto;
+  }
+  .finished-stock-query > .el-form-item, .finished-stock-query > .query-actions { grid-column: auto; }
+}
+
+// 手机单月面板的默认宽度为 322px，给更窄的屏幕留出弹层边距。
+:global(.finished-stock-date-popper .el-date-range-picker.single-panel) { width: min(322px, calc(100vw - 16px)); }
+:global(.finished-stock-date-popper .single-panel .el-picker-panel__body) { min-width: 0; }
+:global(.finished-stock-date-popper .single-panel .el-picker-panel__content) { width: auto; }
+
 .dimension-filter :deep(.el-input .el-input__wrapper) { padding-inline: 6px; }
 .dimension-filter :deep(.el-input .el-input__wrapper:focus-within) {
   box-shadow: 0 0 0 1px var(--el-input-focus-border-color) inset;

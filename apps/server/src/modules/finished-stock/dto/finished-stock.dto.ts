@@ -17,7 +17,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
-import { FINISHED_BIZ_TYPE } from '@hb-oms/shared';
+import { FINISHED_BIZ_TYPE, PRODUCT_GROUP_TYPE_OPTIONS } from '@hb-oms/shared';
 import { toBoolean } from '../../../common/utils/transform.util';
 import { OmitType } from '@nestjs/mapped-types';
 
@@ -175,6 +175,15 @@ export class QueryFinishedDocDto {
 
   /** 多个词可分别匹配单号、订单号、客户、生产单号或产品信息。 */
   @IsOptional() @IsString() @MaxLength(255) keyword?: string;
+
+  /** 生产单号、产品名称包含匹配，组类型按产品级归并形态精确匹配。 */
+  @IsOptional() @IsString() @MaxLength(64) productionNo?: string;
+
+  @IsOptional() @IsString() @MaxLength(128) productName?: string;
+
+  @IsOptional()
+  @IsIn(PRODUCT_GROUP_TYPE_OPTIONS.map(({ value }) => value), { message: '请选择有效的组类型' })
+  groupType?: string;
 
   /** 产品规格（毫米）：精确匹配单据任一明细的规格快照。 */
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(2147483647) dimensionMm?: number;

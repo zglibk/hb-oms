@@ -264,6 +264,13 @@ export function splitSuffix(parts: string[]): string {
   return `${parts.map((p) => PART_CHAR[p] ?? '').join('')}轨`;
 }
 
+/** 产品级组类型筛选项，包含按部件并集得到的两种非标准组合。 */
+export const PRODUCT_GROUP_TYPE_OPTIONS = [
+  ...PART_GROUP_OPTIONS.map(({ label, value }) => ({ label, value })),
+  { label: splitSuffix(['outer', 'inner']), value: 'outer_inner' },
+  { label: splitSuffix(['middle', 'inner']), value: 'middle_inner' },
+];
+
 /**
  * 产品级「组类型」展示名。
  *

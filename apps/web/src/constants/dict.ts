@@ -104,6 +104,7 @@ export {
   PRODUCT_SIDE_OPTIONS,
   RAIL_SECTION_OPTIONS,
   PART_GROUP_OPTIONS,
+  PRODUCT_GROUP_TYPE_OPTIONS,
   partTypeLabel,
   sideLabel,
   railSectionLabel,

@@ -10,12 +10,16 @@ import {
   FINISHED_DOC_STATUS,
   FINISHED_DOC_STATUS_OPTIONS,
   ORDER_STATUS,
+  PART_GROUP_OPTIONS,
+  PART_TYPE_OPTIONS,
+  PRODUCT_GROUP_TYPE_OPTIONS,
   SIDE_OPTIONS,
   STOCK_DIRECTION,
   customerDisplayOf,
   formatDimensionView,
   hasSocket,
   isValidSide,
+  partGroupParts,
   productGroupTypeLabel,
   productLevelModel,
   productSideQtyRows,
@@ -108,6 +112,29 @@ type FinishedListItem = FinishedItem & {
   materialThickness: string | null;
 };
 
+const PART_TYPES = PART_TYPE_OPTIONS.map(({ value }) => value);
+const partMask = (parts: string[]) => PART_TYPES.reduce(
+  (mask, part, index) => parts.includes(part) ? mask | (1 << index) : mask, 0,
+);
+
+// 每个部件占一位，SQL 用按位或合并同一订单产品的部件组，等价于共享包取部件并集。
+const PRODUCT_PART_MASK_SQL = `(SELECT BIT_OR(CASE CAST(g.group_type AS BINARY)
+  ${PART_GROUP_OPTIONS.map(({ value, parts }) => `WHEN '${value}' THEN ${partMask(parts)}`).join('\n')}
+  ELSE ${partMask(partGroupParts(undefined))} END)
+  FROM t_order_part_group g
+  JOIN t_order_product p ON p.id = g.order_product_id
+  JOIN t_order o ON o.id = p.order_id
+  WHERE g.order_product_id = i.order_product_id AND CHAR_LENGTH(g.group_type) > 0)`;
+
+function matchingPartMasks(label: string, railSection: string): string {
+  const masks: number[] = [];
+  for (let mask = 1; mask < (1 << PART_TYPES.length); mask++) {
+    const parts = PART_TYPES.filter((_, index) => mask & (1 << index));
+    if (productGroupTypeLabel(parts, railSection) === label) masks.push(mask);
+  }
+  return masks.join(',');
+}
+
 @Injectable()
 export class FinishedStockService {
   constructor(
@@ -150,10 +177,33 @@ export class FinishedStockService {
       dimensionMm = toMm(query.dimensionInch, DIMENSION_UNIT.INCH, inchToMm);
       if (dimensionMm < 1 || dimensionMm > 2147483647) throw new BadRequestException('产品规格超出可查询范围');
     }
+    const itemFilters: string[] = [];
+    const itemParams: Record<string, string | number> = {};
+    const productionNo = query.productionNo?.trim();
+    const productName = query.productName?.trim();
+    const group = PRODUCT_GROUP_TYPE_OPTIONS.find(({ value }) => value === query.groupType);
+    if (productionNo) {
+      itemFilters.push(keywordContainsSql('i.production_no', ':productionNo'));
+      itemParams.productionNo = productionNo;
+    }
+    if (productName) {
+      itemFilters.push(keywordContainsSql('i.product_name', ':productName'));
+      itemParams.productName = productName;
+    }
     if (dimensionMm != null) {
+      itemFilters.push('i.dimension_mm = :dimensionMm');
+      itemParams.dimensionMm = dimensionMm;
+    }
+    if (group) {
+      itemFilters.push(`FIND_IN_SET(${PRODUCT_PART_MASK_SQL},
+        IF(CAST(i.rail_section AS BINARY) = 'two_section', :twoSectionMasks, :threeSectionMasks)) > 0`);
+      itemParams.twoSectionMasks = matchingPartMasks(group.label, 'two_section');
+      itemParams.threeSectionMasks = matchingPartMasks(group.label, 'three_section');
+    }
+    if (itemFilters.length) {
       qb.andWhere(
-        `EXISTS (SELECT 1 FROM t_finished_item i WHERE i.doc_id = d.id AND i.dimension_mm = :dimensionMm)`,
-        { dimensionMm },
+        `EXISTS (SELECT 1 FROM t_finished_item i WHERE i.doc_id = d.id AND ${itemFilters.join(' AND ')})`,
+        itemParams,
       );
     }
     splitSearchKeywords(query.keyword).forEach((term, index) => {
@@ -468,7 +518,7 @@ export class FinishedStockService {
   }
 
   /**
-   * 单据展开明细及打印共用：订单产品各部件组料厚按组序（sort, id）去重后用「/」并列。
+   * 单据导出及打印共用：订单产品各部件组料厚按组序（sort, id）去重后用「/」并列。
    * 外/中/内轨料厚常不同，只取一个会漏；与台账 joinGroupField 同一写法（按组序、去重、「/」）。
    * 在 JS 里去重而不是 GROUP_CONCAT(DISTINCT … ORDER BY sort)：后者无法按非去重列排序。
    */
@@ -955,43 +1005,43 @@ export class FinishedStockService {
     const customerHeader = customer.hidden ? '客户代码' : '客户';
     type Row = (typeof rows)[number];
     const dimHeader = dimensionViewUnit === DIMENSION_UNIT.INCH ? '规格(寸)' : '规格(mm)';
-    const columns: Array<{ header: string; pick: (r: Row) => string | number; center?: boolean }> = [
-      { header: '单号', pick: (r) => r.doc.docNo, center: true },
-      { header: '业务类型', pick: (r) => optionLabel(FINISHED_BIZ_TYPE_OPTIONS, r.doc.bizType), center: true },
-      { header: '方向', pick: (r) => (r.doc.direction === STOCK_DIRECTION.IN ? '入库' : '出库'), center: true },
-      { header: '单据日期', pick: (r) => String(r.doc.docDate ?? '').slice(0, 10), center: true },
-      { header: '状态', pick: (r) => optionLabel(FINISHED_DOC_STATUS_OPTIONS, r.doc.status), center: true },
-      { header: '车间', pick: (r) => label('assembly_workshop', r.doc.workTeam), center: true },
-      { header: '订单号', pick: (r) => r.item.orderNo || '' },
+    const columns: Array<{ header: string; pick: (r: Row) => string | number; alignLeft?: boolean }> = [
+      { header: '单据日期', pick: (r) => String(r.doc.docDate ?? '').slice(0, 10) },
+      { header: '单号', pick: (r) => r.doc.docNo },
+      { header: '业务类型', pick: (r) => optionLabel(FINISHED_BIZ_TYPE_OPTIONS, r.doc.bizType) },
       { header: customerHeader, pick: (r) => customer.label(r.item) },
-      { header: '生产单号', pick: (r) => r.item.productionNo || '' },
-      { header: '产品代码', pick: (r) => sanitizeItemCode(r.item.itemNo), center: true },
-      { header: '产品名称', pick: (r) => r.item.productName || '' },
-      // 规格跟随「系统配置 → 单位换算」的默认查看单位，与台账/总计划导出同口径
-      { header: dimHeader, pick: (r) => formatDimensionView(r.item.dimensionMm, dimensionViewUnit, inchToMm), center: true },
-      { header: '表面处理', pick: (r) => label('surface_type', r.item.surfaceType), center: true },
-      // 「颜色」停用时整列不输出——页面也不显示，导出留一列空值只是噪音（§5.7）
-      ...(colorFieldEnabled
-        ? [{ header: '颜色', pick: (r: Row) => r.item.color || '', center: true }]
-        : []),
-      { header: '边别', pick: (r) => sideLabel(r.item.side), center: true },
-      { header: '数量(支)', pick: (r) => r.item.quantity, center: true },
-      { header: '已冲销(支)', pick: (r) => reversed.get(r.item.id) ?? 0, center: true },
-      { header: '明细备注', pick: (r) => r.item.remark || '' },
-      { header: '单据备注', pick: (r) => r.doc.remark || '' },
-      { header: '制单人', pick: (r) => r.doc.creatorName || '', center: true },
-      { header: '制单时间', pick: (r) => dateTimeText(r.doc.createdAt), center: true },
-      // 追溯字段放在原有列之后，便于沿用既有对账表的列位置。
-      { header: '料厚', pick: (r) => r.item.materialThickness ?? '', center: true },
-      { header: '组类型', pick: (r) => productGroupTypeLabel(r.item.groupTypes, r.item.railSection), center: true },
-      { header: '批次号', pick: (r) => r.item.batchNo || '' },
-      { header: '订单产品行ID', pick: (r) => r.item.orderProductId || '', center: true },
-      { header: '出入库明细行ID', pick: (r) => r.item.id, center: true },
-      { header: '被冲原单号', pick: (r) => traceByItem.get(r.item.id)?.originDocNo ?? '' },
-      { header: '被冲原明细行ID', pick: (r) => r.item.originItemId ?? '', center: true },
-      { header: '实际收发时间', pick: (r) => traceByItem.get(r.item.id)?.occurredAt?.slice(0, 19) ?? '', center: true },
       { header: '客户PO#', pick: (r) => traceByItem.get(r.item.id)?.poNo ?? '' },
+      { header: '生产单号', pick: (r) => r.item.productionNo || '' },
+      { header: '产品代码', pick: (r) => sanitizeItemCode(r.item.itemNo) },
+      { header: '产品名称', pick: (r) => r.item.productName || '', alignLeft: true },
+      { header: '组类型', pick: (r) => productGroupTypeLabel(r.item.groupTypes, r.item.railSection) },
+      // 规格跟随「系统配置 → 单位换算」的默认查看单位，与台账/总计划导出同口径
+      { header: dimHeader, pick: (r) => formatDimensionView(r.item.dimensionMm, dimensionViewUnit, inchToMm) },
+      { header: '表面处理', pick: (r) => label('surface_type', r.item.surfaceType) },
+      // 「颜色」停用时整列不输出（§5.7）。
+      ...(colorFieldEnabled
+        ? [{ header: '颜色', pick: (r: Row) => r.item.color || '' }]
+        : []),
+      { header: '边别', pick: (r) => sideLabel(r.item.side) },
+      { header: '数量(支)', pick: (r) => r.item.quantity },
+      { header: '方向', pick: (r) => (r.doc.direction === STOCK_DIRECTION.IN ? '入库' : '出库') },
+      { header: '状态', pick: (r) => optionLabel(FINISHED_DOC_STATUS_OPTIONS, r.doc.status) },
+      { header: '已冲销(支)', pick: (r) => reversed.get(r.item.id) ?? 0 },
+      { header: '料厚', pick: (r) => r.item.materialThickness ?? '' },
+      { header: '批次号', pick: (r) => r.item.batchNo || '' },
+      { header: '车间', pick: (r) => label('assembly_workshop', r.doc.workTeam) },
+      { header: '实际收发时间', pick: (r) => traceByItem.get(r.item.id)?.occurredAt?.slice(0, 19) ?? '' },
+      { header: '订单号', pick: (r) => r.item.orderNo || '' },
+      { header: '制单人', pick: (r) => r.doc.creatorName || '' },
+      { header: '制单时间', pick: (r) => dateTimeText(r.doc.createdAt) },
+      { header: '订单产品行ID', pick: (r) => r.item.orderProductId || '' },
+      { header: '出入库明细行ID', pick: (r) => r.item.id },
+      { header: '被冲原单号', pick: (r) => traceByItem.get(r.item.id)?.originDocNo ?? '' },
+      { header: '被冲原明细行ID', pick: (r) => r.item.originItemId ?? '' },
+      { header: '明细备注', pick: (r) => r.item.remark || '', alignLeft: true },
+      { header: '单据备注', pick: (r) => r.doc.remark || '', alignLeft: true },
     ];
+    const centerColumns = columns.flatMap((column, index) => column.alignLeft ? [] : [index + 1]);
 
     const wb = createWorkbook();
     const addRecordSheet = (name: string, sheetRows: Row[], direction?: number) => {
@@ -1030,7 +1080,7 @@ export class FinishedStockService {
       // styleSheet 必须在写完所有数据行之后调用——自动列宽要量全部单元格。
       // 本表列多且数据密，使用比全局默认更清晰的浅蓝灰隔行色。
       styleSheet(ws, {
-        centerColumns: columns.map((c, i) => (c.center ? i + 1 : 0)).filter(Boolean),
+        centerColumns,
         stripeColor: 'FFEAF2F8',
       });
       sumRows.forEach((row) => { row.font = { name: '等线', size: 10, bold: true }; });
