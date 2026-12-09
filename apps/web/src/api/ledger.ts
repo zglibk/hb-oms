@@ -1,4 +1,4 @@
-import type { LedgerSortField, LedgerSortOrder } from '@hb-oms/shared';
+import type { DIMENSION_UNIT, LedgerSortField, LedgerSortOrder } from '@hb-oms/shared';
 import request from '@/utils/request';
 
 /**
@@ -211,5 +211,7 @@ export const getLedgerRowDetail = (orderProductId: number) =>
   });
 
 /** 导出 Excel：按当前筛选全量导出（不含分页参数），列序对齐台账页 */
-export const exportLedger = (params: Omit<LedgerQuery, 'page' | 'pageSize'>) =>
+export const exportLedger = (params: Omit<LedgerQuery, 'page' | 'pageSize'> & {
+  dimensionViewUnit?: typeof DIMENSION_UNIT.MM | typeof DIMENSION_UNIT.INCH;
+}) =>
   request.get<any, Blob>('/api/order/ledger/export', { params, responseType: 'blob' });

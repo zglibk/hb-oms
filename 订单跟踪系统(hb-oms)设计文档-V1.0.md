@@ -531,9 +531,9 @@ material_code、item_no 货号、product_name、product_type（多选组合，§
 
 ### 5.1 订单跟踪台账（核心页面，按**订单产品**一行——列序对齐手工台账）
 
-台账列结构与手工《订单跟踪表台账》逐列对照（手工列名 → 系统来源）：
+台账主列表按下表排列。
 
-| 手工台账列 | 系统来源 |
+| 台账列 | 系统来源 |
 |---|---|
 | 下单日期 | t_order.order_date |
 | 跟单员 | t_order.merchandiser |
@@ -542,6 +542,7 @@ material_code、item_no 货号、product_name、product_type（多选组合，§
 | 产品代码 | t_order_product.item_no；历史为空时回落 material_code |
 | 产品名称 | t_order_product.product_name 原文；历史为空时回落系统拼接型号 |
 | 产品部件 | 该产品各 t_order_part_group.group_type 去重并列 |
+| 边别 | 卡口产品按 t_order_product.product_side 显示「左」「右」或「左右成对」，非卡口产品显示「—」 |
 | 规格 | t_order_product.dimension_mm，按系统查看单位显示 mm / 寸 |
 | 表面处理 | t_order_product.surface_type（字典） |
 | 订单数量 | t_order_product.order_qty + unit（原始录入口径） |
@@ -586,7 +587,7 @@ LEFT JOIN (按 order_product_id 聚合 t_assembly_batch) asm ...
 - 台账行内可展开：该产品的部件组明细、出入库流水、外发流水、装配批次。逐笔流水走独立接口 `GET /order/ledger/detail?orderProductId=`，**展开时才加载**。
 - 有订单管理查看权限的用户可单击台账生产单号，按订单 ID 在新浏览器标签页打开只读详情。双击生产单号列可复制当前格显示的单号。
 - 筛选：客户、业务员、跟单员、交期区间、只看有欠数、只看逾期（delivery_date < 今天 且 发货欠数 > 0）、成品入库（净入库数不为 0）、成品出货（净出货数不为 0）、表面处理（字典）、是否出口、产品类型（多选组合按**包含匹配**：FIND_IN_SET 单值命中即入选）、装配车间；多个条件按 AND 叠加。交期初值受全局「默认日期范围」开关控制：关闭时留空查全部；启用时从含当前月在内最近六个自然月的月初开始，延伸到业务当天六个月后的同日（目标月无同日则取月末；例：2026-10-24 为 2026-05-01～2027-04-24），让未到期订单可见。重置恢复当前配置对应初值，列表、汇总与导出共用。从首页按产品精确定位时不叠加该默认区间。
-- Excel 使用一个可筛选的工作表，以「行类型」区分订单汇总和部件明细。每个订单产品只写一次订单数、入出库、欠数和结存。部件明细重复生产单号、系统订单号、客户 PO#、产品代码、订单产品行 ID 和产品边别，并按组类型及部件边别列示图号、版本、料厚、部件数量和外发进度。客户图号与颜色遵从业务字段开关。无需外发时回货与欠数留空，历史未分边回货单列，对应边别欠数标记「待核」。
+- Excel 包含「订单跟踪台账」和「部件组明细」两张工作表。主表每个订单产品一行，沿用页面的字段、列序、分组表头和规格查看单位，末尾带合计。部件组明细可按「主表序号」筛选，与主表的「序号」对应。明细保留生产单号、系统订单号、客户 PO#、产品代码、产品名称、订单产品行 ID 和产品边别，按组类型及部件边别列示图号、版本、料厚、部件数量和外发进度。客户图号与颜色遵从业务字段开关。无需外发时回货与欠数留空，历史未分边回货单列，对应边别欠数标记「待核」。
 
 ### 5.2 首页看板（销售视角）
 
@@ -630,7 +631,7 @@ LEFT JOIN (按 order_product_id 聚合 t_assembly_batch) asm ...
 | order | `POST /order`、`PUT /order/:id`、`GET /order`、`GET /order/:id`、`POST /order/:id/finish`、`POST /order/:id/reopen`、`DELETE /order/:id` | 四级结构一次性提交（产品行+部件组+部件行嵌套 DTO，编辑时带行 ID 原地更新）；订单列表默认按下单日期降序、同日按 ID 降序后分页；`GET /order/:id` 带 `editGuard`（是否被引用、引用计数、当前用户能否更正）；被引用后的修改限制见 §7。**DELETE 于 2026-08-07 取代原 `/cancel`**：两者限制条件相同（被外发/装配/出入库引用即禁止），留废记录无价值，故改为连带删四级数据；`ORDER_STATUS.CANCELLED` 枚举保留供历史数据 |
 | order | `GET /order/ledger` | **订单跟踪台账**（§5.1 聚合，核心接口） |
 | order | `GET /order/ledger/detail?orderProductId=` | 台账行内展开：该产品的出入库/外发/装配三条流水，按需加载 |
-| order | `GET /order/ledger/export` | 台账 Excel 导出：按当前筛选全量导出，复用 findLedger 口径；上限 5000 行，超限拒绝 |
+| order | `GET /order/ledger/export` | 台账 Excel 导出：按当前筛选和排序全量导出，主表与部件组明细通过序号对应。复用 findLedger，最多 5000 个订单产品行 |
 | outsource | `POST /outsource`、`PUT /outsource/:id`、`POST /outsource/:id/send`、`POST /outsource/:id/close`、`POST /outsource/:id/cancel`、`GET /outsource`、`GET /outsource/:id` | send=登记实际发外日期；close=手工回齐关闭 |
 | outsource | `POST /outsource/item/:itemId/return`、`DELETE /outsource/return/:id` | 回货登记/撤销（撤销需权限，留操作日志） |
 | outsource | `GET /outsource/part-group-options` | 登记页部件组选择器；`all=true` 时一次返回全部需外发部件组，`includeSearchText=true` 附本地全局搜索索引；页面后续筛选不再请求接口 |

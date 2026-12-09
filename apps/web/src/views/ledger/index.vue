@@ -294,6 +294,9 @@
         <el-table-column label="产品部件" width="82" show-overflow-tooltip>
           <template #default="{ row }">{{ groupTypesText(row) }}</template>
         </el-table-column>
+        <el-table-column label="边别" prop="productSide" width="80" align="center">
+          <template #default="{ row }">{{ row.socket ? labelOf(PRODUCT_SIDE_OPTIONS, row.productSide) : '—' }}</template>
+        </el-table-column>
         <el-table-column prop="dimensionMm" :label="dimColLabel" width="64" align="center">
           <template #default="{ row }">{{ dimText(row.dimensionMm) }}</template>
         </el-table-column>
@@ -429,6 +432,7 @@ import { useExcelExport } from '@/composables/useExcelExport';
 import { useDebouncedSearch } from '@/composables/useDebouncedSearch';
 import { useTableViewport } from '@/composables/useTableViewport';
 import {
+  PRODUCT_SIDE_OPTIONS,
   PRODUCT_TYPE_OPTIONS,
   UNIT_OPTIONS,
   DIMENSION_UNIT,
@@ -521,17 +525,12 @@ loadDict('assembly_workshop').then((rows: any[]) => {
 async function load() {
   loading.value = true;
   try {
-    const routeProductId = Number(route.query.orderProductId);
-    const focusedProductId = Number.isInteger(routeProductId) && routeProductId > 0
-      ? routeProductId
-      : undefined;
+    const filters = ledgerFilters();
+    const focusedProductId = filters.orderProductId;
     const res = await getLedger({
-      ...query,
-      orderProductId: focusedProductId,
-      salesman: query.salesman || undefined,
-      merchandiser: query.merchandiser || undefined,
-      deliveryFrom: deliveryRange.value?.[0],
-      deliveryTo: deliveryRange.value?.[1],
+      ...filters,
+      page: query.page,
+      pageSize: query.pageSize,
     });
     list.value = res.list;
     total.value = res.total;
@@ -636,9 +635,11 @@ async function onExpandChange(row: LedgerRow, expanded: unknown) {
 /* ===== 导出 Excel ===== */
 const { exporting, exportWithConfirm } = useExcelExport();
 
-/** 导出用的筛选条件（不含分页——导的是当前筛选全量，不是当前这一页） */
-function exportFilters() {
+/** 列表、导出预检与实际导出共用筛选和排序条件。 */
+function ledgerFilters() {
+  const routeProductId = Number(route.query.orderProductId);
   return {
+    orderProductId: Number.isInteger(routeProductId) && routeProductId > 0 ? routeProductId : undefined,
     sortBy: query.sortBy,
     sortOrder: query.sortOrder,
     keyword: query.keyword || undefined,
@@ -656,20 +657,24 @@ function exportFilters() {
   };
 }
 
-const onExport = () => exportWithConfirm({
-  name: '台账',
-  // 实查而不是用页面上的 total：筛选条件改了但没点「查询」时 total 还是上一次的
-  getCount: async () => (await getLedger({ ...exportFilters(), page: 1, pageSize: 1 })).total,
-  run: async () => {
-    const blob = await exportLedger(exportFilters());
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `订单跟踪台账_${businessToday()}.xlsx`;
-    a.click();
-    URL.revokeObjectURL(url);
-  },
-});
+function onExport() {
+  const filters = ledgerFilters();
+  const dimensionViewUnit = dimViewUnit.value;
+  return exportWithConfirm({
+    name: '台账',
+    // 筛选条件改了但没点「查询」时，页面 total 还是上一次的。
+    getCount: async () => (await getLedger({ ...filters, page: 1, pageSize: 1 })).total,
+    run: async () => {
+      const blob = await exportLedger({ ...filters, dimensionViewUnit });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `订单跟踪台账_${businessToday()}.xlsx`;
+      a.click();
+      URL.revokeObjectURL(url);
+    },
+  });
+}
 
 onActivated(load);
 

@@ -20,7 +20,7 @@ import { OrderService } from './order.service';
 import { OrderLedgerService } from './order-ledger.service';
 import { PdfService } from '../../common/services/pdf.service';
 import { CreateOrderDto, QueryOrderDto, UpdateOrderDto } from './dto/order.dto';
-import { QueryLedgerDetailDto, QueryLedgerDto } from './dto/ledger.dto';
+import { ExportLedgerDto, QueryLedgerDetailDto, QueryLedgerDto } from './dto/ledger.dto';
 import { RequirePermissions } from '../../common/decorators/permissions.decorator';
 import { OperationLog } from '../../common/decorators/operation-log.decorator';
 import { SkipTransform } from '../../common/decorators/skip-transform.decorator';
@@ -85,7 +85,7 @@ export class OrderController {
   @Get('ledger/export')
   @RequirePermissions('ledger:export')
   @SkipTransform()
-  async ledgerExport(@Query() query: QueryLedgerDto, @Res() res: Response, @CurrentUser() user: CurrentUserPayload) {
+  async ledgerExport(@Query() query: ExportLedgerDto, @Res() res: Response, @CurrentUser() user: CurrentUserPayload) {
     const buf = await this.ledgerService.exportExcel(query, user);
     res.setHeader(
       'Content-Type',

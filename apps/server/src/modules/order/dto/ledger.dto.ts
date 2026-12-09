@@ -1,4 +1,4 @@
-import { LEDGER_SORT_FIELDS, type LedgerSortField, type LedgerSortOrder } from '@hb-oms/shared';
+import { DIMENSION_UNIT, LEDGER_SORT_FIELDS, type LedgerSortField, type LedgerSortOrder } from '@hb-oms/shared';
 import { IsDateString, IsIn, IsInt, IsOptional, IsString, MaxLength, Min } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import { toBoolean } from '../../../common/utils/transform.util';
@@ -80,6 +80,11 @@ export class QueryLedgerDto {
 
   /** 只看净成品出货数不为 0 的产品行 */
   @IsOptional() @Transform(toBoolean) hasFinishedOutbound?: boolean;
+}
+
+export class ExportLedgerDto extends QueryLedgerDto {
+  @IsOptional() @IsIn([DIMENSION_UNIT.MM, DIMENSION_UNIT.INCH])
+  dimensionViewUnit?: typeof DIMENSION_UNIT.MM | typeof DIMENSION_UNIT.INCH;
 }
 
 /** 台账行内展开：查某产品行的出入库/外发/装配三条流水 */

@@ -16,13 +16,13 @@ import {
   formatProductModel,
   hasSocket,
   needsOutsource,
+  partGroupLabel,
   partGroupSideQtyRows,
-  productGroupTypeLabel,
   productLevelModel,
   UNIT_OPTIONS,
   sanitizeItemCode,
 } from '@hb-oms/shared';
-import { QueryLedgerDto } from './dto/ledger.dto';
+import { ExportLedgerDto, QueryLedgerDto } from './dto/ledger.dto';
 import { QueryOrderDto } from './dto/order.dto';
 // 单据族 SQL 与参数是台账与订单自动完结共用的欠数口径，唯一事实源在 order-owed.util
 import {
@@ -34,8 +34,9 @@ import {
 import { SystemConfigService } from '../system-config/system-config.service';
 import { dictLabeler, loadDictLabels } from '../../common/utils/dict-label.util';
 import { businessDate, businessToday } from '../../common/utils/date-range.util';
-import { createReconciliationSheet, exportProductSide, exportRecordSide, finishReconciliationSheet } from '../../common/utils/reconciliation-export.util';
-import { styleLedgerExportFields } from './order-ledger-export.style';
+import { createWorkbook } from '../../common/utils/excel.util';
+import { exportProductSide, exportRecordSide } from '../../common/utils/reconciliation-export.util';
+import { styleLedgerExportSheet } from './order-ledger-export.style';
 
 /**
  * ===== 订单跟踪台账：本系统的核心产出（设计文档 §5.1）=====
@@ -776,7 +777,7 @@ export class OrderLedgerService {
    * 超上限**拒绝而不是静默截断**：截断出去的表用户不会知道少了行，拿去对账
    * 反而比不给更糟。
    */
-  async exportExcel(query: QueryLedgerDto, user: CurrentUserPayload): Promise<Buffer> {
+  async exportExcel({ dimensionViewUnit, ...query }: ExportLedgerDto, user: CurrentUserPayload): Promise<Buffer> {
     const { list, total, summary } = await this.findLedger({
       ...query,
       page: 1,
@@ -795,110 +796,136 @@ export class OrderLedgerService {
     // 表面处理与装配车间落库的是字典值（如 spray / assembly_2），导出必须转中文
     const dict = await loadDictLabels(
       this.dataSource,
-      ['surface_type', 'assembly_workshop', 'part_group_type', 'product_type'],
+      ['surface_type', 'assembly_workshop', 'product_type'],
     );
     const label = dictLabeler(dict);
     const customer = await this.customerDisplay.formatter(list);
     const customerHeader = customer.hidden ? '客户代码' : '客户';
     const unitLabel = (v: string | null) =>
       UNIT_OPTIONS.find((o) => o.value === v)?.label ?? (v ?? '');
-    // 业务字段停用时整列不输出。
     const {
-      colorFieldEnabled: colorEnabled,
+      colorFieldEnabled,
       customerDrawingNoEnabled,
       inchToMm,
-      dimensionViewUnit,
+      dimensionViewUnit: defaultDimensionViewUnit,
     } = await this.systemConfig.getFeatureFlags();
-    // 规格列跟随「默认查看单位」（系统配置）：车间拿导出表对手工账，不该再自己换算一遍
-    const dimHeader = dimensionViewUnit === DIMENSION_UNIT.INCH ? '规格(寸)' : '规格(mm)';
-    const dimCell = (r: { dimensionMm: number | null; dimensionText: string | null }) =>
-      formatDimensionView(r.dimensionMm, dimensionViewUnit, inchToMm) || r.dimensionText || '';
+    const viewUnit = dimensionViewUnit ?? defaultDimensionViewUnit;
+    const dimHeader = viewUnit === DIMENSION_UNIT.INCH ? '规格(寸)' : '规格(mm)';
 
-    const { workbook, sheet } = createReconciliationSheet('订单跟踪台账', {
-      recordSide: '部件边别',
-      visible: [
-        '组类型', '订单数(支)', '部件数量(支)', '已回货(支)', '外发欠数(支)',
-        '产品名称', dimHeader, '订单交期', '已入库数', '未入库数', '已出货数', '未出货数', '库存数量', '状态',
-        customerHeader, '客户PO#', '系统订单号', '订单产品行ID',
-      ],
-      additional: [
-        '产品类型', '产品部件', '表面处理', ...(colorEnabled ? ['颜色'] : []),
-        '生产图号', '版本', '料厚', ...(customerDrawingNoEnabled ? ['客户图号'] : []), '部件组ID',
-        '下单日期', '订单数量', '单位', '外发回厂数', '外发欠数',
-        '组装车间', '组装完成数', '组装预计完成时间', '最近实际完成', '入库时间', '出货时间',
-        '业务员', '跟单员', '客户物料编码',
-      ],
-    });
+    const workbook = createWorkbook();
+    const main = workbook.addWorksheet('订单跟踪台账');
+    const detail = workbook.addWorksheet('部件组明细');
+    const mainSections: Array<string | { title: string; headers: string[] }> = [
+      '序号', '下单日期', '跟单员', customerHeader, '生产单号', '产品代码', '产品名称', '产品部件', '边别',
+      dimHeader, '表面处理', '订单数量', '订单交期', '外发回厂数',
+      { title: '组装', headers: ['车间', '完成数', '预计完成时间'] },
+      '订单数(支)',
+      { title: '成品仓库进销存', headers: ['已入库数', '入库时间', '未入库数', '已出货数', '出货时间', '未出货数', '库存数量'] },
+      '状态',
+    ];
+    const mainHeaders = mainSections.flatMap((section) => typeof section === 'string' ? [section] : section.headers);
+    main.columns = mainHeaders.map((key) => ({ key }));
+    let column = 1;
+    for (const section of mainSections) {
+      if (typeof section === 'string') {
+        main.getCell(1, column).value = section;
+        main.mergeCells(1, column, 2, column);
+        column += 1;
+        continue;
+      }
+      main.getCell(1, column).value = section.title;
+      main.mergeCells(1, column, 1, column + section.headers.length - 1);
+      for (const header of section.headers) {
+        main.getCell(2, column).value = header;
+        column += 1;
+      }
+    }
 
-    for (const r of list) {
-      const identity = {
-        生产单号: r.productionNo,
-        系统订单号: r.orderNo,
-        '客户PO#': r.poNo,
-        订单产品行ID: r.orderProductId,
-        [customerHeader]: customer.label(r),
-        产品代码: sanitizeItemCode(r.itemNo) || r.materialCode || '',
-        产品名称: r.productName || r.productModel || '',
-        产品类型: this.splitList(r.productType).map((value) => label('product_type', value)).join('/'),
-        产品边别: exportProductSide(r.socket, r.productSide),
-        下单日期: r.orderDate,
-        跟单员: r.merchandiser,
-        [dimHeader]: dimCell(r),
-        表面处理: label('surface_type', r.surfaceType),
-        订单交期: r.deliveryDate,
-        业务员: r.salesman,
-        客户物料编码: r.materialCode,
-        颜色: r.color,
-        客户图号: r.customerDrawingNo,
-      };
-      sheet.addRow({
-        ...identity,
-        行类型: '订单汇总',
-        组类型: productGroupTypeLabel(r.partGroups.map((g) => g.groupType), r.railSection),
-        产品部件: joinGroupField(r, (g) => label('part_group_type', g.groupType)),
+    const detailHeaders = [
+      '主表序号', '生产单号', '产品代码', '产品名称', '产品边别', '组类型', '部件边别',
+      '部件数量(支)', '已回货(支)', '外发欠数(支)', '生产图号', '版本', '料厚',
+      customerHeader, '客户PO#', '系统订单号', '订单产品行ID', '部件组ID', '产品类型', dimHeader, '表面处理',
+      ...(colorFieldEnabled ? ['颜色'] : []), ...(customerDrawingNoEnabled ? ['客户图号'] : []),
+      '业务员', '客户物料编码', '最近实际完成',
+    ];
+    detail.columns = detailHeaders.map((header) => ({ key: header, header }));
+
+    for (const [index, r] of list.entries()) {
+      const seq = index + 1;
+      const productionNo = r.productionNo || r.orderNo || '—';
+      const productCode = r.itemNo || r.materialCode || '—';
+      const productName = r.productName || r.productModel || '—';
+      const productSide = r.socket ? exportProductSide(true, r.productSide) || r.productSide : '—';
+      const dimension = formatDimensionView(r.dimensionMm, viewUnit, inchToMm) || '—';
+      const surface = label('surface_type', r.surfaceType) || '—';
+      const customerLabel = customer.label(r) || '—';
+      main.addRow({
+        序号: seq,
+        下单日期: r.orderDate || '—',
+        跟单员: r.merchandiser || '—',
+        [customerHeader]: customerLabel,
+        生产单号: productionNo,
+        产品代码: productCode,
+        产品名称: productName,
+        产品部件: r.partGroups.map((group) => partGroupLabel(group.groupType)).filter(Boolean).join('/') || '—',
+        边别: productSide,
+        [dimHeader]: dimension,
+        表面处理: surface,
         订单数量: r.orderQty,
-        外发回厂数: r.outsourceOwed == null ? null : r.returnedQty,
-        组装车间: r.assemblyWorkshops.map((w) => label('assembly_workshop', w)).join('/'),
-        组装完成数: r.assembledQty,
-        组装预计完成时间: r.nextAssemblyPlanDate,
+        订单交期: r.deliveryDate || '—',
+        外发回厂数: r.outsourceOwed == null ? '—' : r.returnedQty,
+        车间: r.assemblyWorkshops.map((w) => label('assembly_workshop', w)).join('/') || '—',
+        完成数: r.assembledQty,
+        预计完成时间: r.nextAssemblyPlanDate || '—',
         '订单数(支)': r.qtyPcs,
         已入库数: r.inQty,
-        入库时间: r.lastInboundDate,
+        入库时间: r.lastInboundDate || '—',
         未入库数: r.productionOwed,
         已出货数: r.outQty,
-        出货时间: r.lastOutboundDate,
+        出货时间: r.lastOutboundDate || '—',
+        未出货数: r.deliveryOwed,
         库存数量: r.stockQty,
         状态: r.overdue ? '逾期' : r.deliveryOwed <= 0 ? '已交清' : '跟进中',
-        单位: unitLabel(r.unit),
-        未出货数: r.deliveryOwed,
-        生产图号: joinGroupField(r, (g) => g.drawingNo),
-        版本: joinGroupField(r, (g) => g.drawingVersion),
-        料厚: joinGroupField(r, (g) => g.materialThickness),
-        外发欠数: r.outsourceOwed,
-        最近实际完成: r.lastAssemblyCompletedDate,
       });
 
+      const productType = this.splitList(r.productType).map((value) => label('product_type', value)).join('/');
       for (const group of r.partGroups) {
         const canTrackOutsource = group.outsourceOwed != null;
         for (const side of group.sideProgress) {
-          sheet.addRow({
-            ...identity,
-            行类型: '部件明细',
-            组类型: label('part_group_type', group.groupType),
+          detail.addRow({
+            主表序号: seq,
+            生产单号: productionNo,
+            产品代码: productCode,
+            产品名称: productName,
+            产品边别: productSide,
+            组类型: partGroupLabel(group.groupType),
             部件边别: exportRecordSide(!!side.legacyUnassigned, side.side),
-            生产图号: group.drawingNo,
-            版本: group.drawingVersion,
-            料厚: group.materialThickness,
-            部件组ID: group.orderPartGroupId,
             '部件数量(支)': side.legacyUnassigned ? null : side.qtyPcs,
             '已回货(支)': canTrackOutsource || side.returnedQty > 0 ? side.returnedQty : null,
             '外发欠数(支)': side.outsourceOwed ?? (canTrackOutsource && !side.legacyUnassigned ? '待核' : null),
+            生产图号: group.drawingNo,
+            版本: group.drawingVersion,
+            料厚: group.materialThickness,
+            [customerHeader]: customerLabel,
+            '客户PO#': r.poNo,
+            系统订单号: r.orderNo,
+            订单产品行ID: r.orderProductId,
+            部件组ID: group.orderPartGroupId,
+            产品类型: productType,
+            [dimHeader]: dimension,
+            表面处理: surface,
+            ...(colorFieldEnabled ? { 颜色: r.color } : {}),
+            ...(customerDrawingNoEnabled ? { 客户图号: r.customerDrawingNo } : {}),
+            业务员: r.salesman,
+            客户物料编码: r.materialCode,
+            最近实际完成: r.lastAssemblyCompletedDate,
           });
         }
       }
     }
-    const detailCount = sheet.rowCount - 1 - list.length;
-    finishReconciliationSheet(sheet, '订单汇总', {
+
+    const totalRow = main.addRow({
+      下单日期: '合计',
       [customerHeader]: `${summary.rows} 个订单产品`,
       '订单数(支)': summary.totalQty,
       已入库数: summary.totalIn,
@@ -907,11 +934,19 @@ export class OrderLedgerService {
       未出货数: summary.totalDeliveryOwed,
       库存数量: summary.totalStock,
     });
-    styleLedgerExportFields(sheet, sheet.rowCount - 1);
+    detail.autoFilter = { from: { row: 1, column: 1 }, to: { row: detail.rowCount, column: detailHeaders.length } };
+    styleLedgerExportSheet(main, mainHeaders, 2, totalRow);
+    styleLedgerExportSheet(detail, detailHeaders, 1);
 
-    const footer = sheet.getCell(sheet.rowCount + 2, 1);
-    footer.value = `导出时间：${businessToday()} | 订单产品：${list.length} 行 | 部件明细：${detailCount} 行`;
-    footer.font = { ...sheet.getCell(1, 1).font, bold: false, italic: true, color: { argb: 'FF595959' } };
+    // 数量仍可计算，单位随记录显示在同一单元格。
+    list.forEach((r, index) => {
+      const unit = unitLabel(r.unit).replace(/[\\"]/g, '\\$&');
+      if (unit) main.getRow(index + 3).getCell('订单数量').numFmt = `#,##0"${unit}"`;
+    });
+
+    const footer = main.getCell(totalRow.number + 2, 1);
+    footer.value = `导出时间：${businessToday()} | 订单产品：${list.length} 行 | 部件明细：${detail.rowCount - 1} 行`;
+    footer.font = { ...main.getCell(1, 1).font, bold: false, italic: true, color: { argb: 'FF595959' } };
     return Buffer.from(await workbook.xlsx.writeBuffer());
   }
 
