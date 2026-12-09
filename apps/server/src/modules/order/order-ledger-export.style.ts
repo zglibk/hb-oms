@@ -1,13 +1,13 @@
 import type { FillPattern, Row, Worksheet } from 'exceljs';
+import { LEDGER_QUANTITY_HEADERS } from '@hb-oms/shared';
 import { styleSheet } from '../../common/utils/excel.util';
 
 const QUANTITY_HEADERS = new Set([
-  '订单数量', '订单数(支)', '外发回厂数', '完成数', '已入库数', '未入库数',
-  '已出货数', '未出货数', '库存数量', '部件数量(支)', '已回货(支)', '外发欠数(支)',
+  ...Object.values(LEDGER_QUANTITY_HEADERS), '部件数量(支)', '已回货(支)', '外发欠数(支)',
 ]);
 const CENTERED_HEADERS = new Set([
   '序号', '主表序号', '下单日期', '订单交期', '入库时间', '出货时间', '预计完成时间', '最近实际完成',
-  '跟单员', '业务员', '车间', '状态', '边别', '产品边别', '组类型', '部件边别', '版本', '料厚',
+  '跟单员', '业务员', '车间', '状态', '边别', '产品边别', '产品类型', '组类型', '部件边别', '版本', '料厚',
 ]);
 const HIGHLIGHTS = [
   { header: '状态', text: '逾期', background: 'FFFCE4E2', foreground: 'FF982F30' },
@@ -39,7 +39,7 @@ export function styleLedgerExportSheet(sheet: Worksheet, headers: string[], head
   headers.forEach((header, index) => {
     const column = sheet.getColumn(index + 1);
     const isQuantity = QUANTITY_HEADERS.has(header);
-    const quantityPadding = header === '订单数量' ? 4 : 2;
+    const quantityPadding = header === LEDGER_QUANTITY_HEADERS.orderQty ? 4 : 2;
     column.width = (column.width ?? 0) + filterPadding + (isQuantity ? quantityPadding : 0);
     if (!isQuantity) return;
     column.eachCell((cell, rowNumber) => {

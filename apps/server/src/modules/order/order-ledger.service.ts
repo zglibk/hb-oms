@@ -10,11 +10,14 @@ import {
   DIMENSION_UNIT,
   EXPORT_ROW_LIMIT,
   FINISHED_DOC_STATUS,
+  LEDGER_QUANTITY_HEADERS,
   ORDER_STATUS,
   formatDimension,
   formatDimensionView,
   formatProductModel,
+  formatProductTypes,
   hasSocket,
+  ledgerOrderUnitLabel,
   needsOutsource,
   partGroupLabel,
   partGroupSideQtyRows,
@@ -67,8 +70,7 @@ const EXPORT_MAX_ROWS = EXPORT_ROW_LIMIT;
 /**
  * 取台账行下各部件组的某个字段，去重后按组序用「/」并列。
  *
- * 台账主行升到产品级后，生产图号/版本/料厚这些**组级**字段一个产品可能有多个值，
- * 导出是平表没法嵌套，故并列展示（与总计划导出同一处理方式）。
+ * 生产图号、版本和料厚等组级字段在产品行上可能有多个值，汇总到主行时并列展示。
  * 按组序（sort/id 正序，见 attachPartGroups 的 ORDER BY）而非台账排序，
  * 保证得到「外轨/中轨/内轨」这种与订单表单一致的顺序。
  *
@@ -158,6 +160,8 @@ export interface LedgerRow {
   assemblyWorkshops: string[];
   /** 部件组明细（展开行）：工艺属性 + 各组外发回厂进度 */
   partGroups: LedgerPartGroup[];
+  /** 按部件组顺序去重并列的料厚。 */
+  materialThickness: string;
   deliveryDate: string | null;
   isExport: number;
   exportCountry: string | null;
@@ -486,6 +490,7 @@ export class OrderLedgerService {
         assemblyWorkshops: this.splitList(r.workshops),
         // 部件组明细随主行一起返回（组数有限，一次查完免得每展开一行再打一次接口）
         partGroups: [] as LedgerPartGroup[],
+        materialThickness: '',
         deliveryDate,
         isExport: Number(r.isExport) || 0,
         exportCountry: r.exportCountry ?? null,
@@ -650,6 +655,7 @@ export class OrderLedgerService {
           return progress;
         })(),
       }));
+      r.materialThickness = joinGroupField(r, (g) => g.materialThickness);
       // 应外发量 = Σ组支数（一个三节轨产品要送出去的是三个部件，不是一套产品）
       r.outsourceOwed = outsourced
         ? groups.reduce((s, g) => s + g.qtyPcs, 0) - r.returnedQty
@@ -801,8 +807,6 @@ export class OrderLedgerService {
     const label = dictLabeler(dict);
     const customer = await this.customerDisplay.formatter(list);
     const customerHeader = customer.hidden ? '客户代码' : '客户';
-    const unitLabel = (v: string | null) =>
-      UNIT_OPTIONS.find((o) => o.value === v)?.label ?? (v ?? '');
     const {
       colorFieldEnabled,
       customerDrawingNoEnabled,
@@ -815,12 +819,16 @@ export class OrderLedgerService {
     const workbook = createWorkbook();
     const main = workbook.addWorksheet('订单跟踪台账');
     const detail = workbook.addWorksheet('部件组明细');
+    const qtyHeaders = LEDGER_QUANTITY_HEADERS;
     const mainSections: Array<string | { title: string; headers: string[] }> = [
-      '序号', '下单日期', '跟单员', customerHeader, '生产单号', '产品代码', '产品名称', '产品部件', '边别',
-      dimHeader, '表面处理', '订单数量', '订单交期', '外发回厂数',
-      { title: '组装', headers: ['车间', '完成数', '预计完成时间'] },
-      '订单数(支)',
-      { title: '成品仓库进销存', headers: ['已入库数', '入库时间', '未入库数', '已出货数', '出货时间', '未出货数', '库存数量'] },
+      '序号', '下单日期', '跟单员', customerHeader, '生产单号', '产品代码', '产品名称', '产品部件', '料厚', '边别',
+      '产品类型', dimHeader, '表面处理', qtyHeaders.orderQty, '订单交期', qtyHeaders.returnedQty,
+      { title: '组装', headers: ['车间', qtyHeaders.assembledQty, '预计完成时间'] },
+      qtyHeaders.qtyPcs,
+      {
+        title: '成品仓库进销存',
+        headers: [qtyHeaders.inQty, '入库时间', qtyHeaders.productionOwed, qtyHeaders.outQty, '出货时间', qtyHeaders.deliveryOwed, qtyHeaders.stockQty],
+      },
       '状态',
     ];
     const mainHeaders = mainSections.flatMap((section) => typeof section === 'string' ? [section] : section.headers);
@@ -868,23 +876,25 @@ export class OrderLedgerService {
         产品代码: productCode,
         产品名称: productName,
         产品部件: r.partGroups.map((group) => partGroupLabel(group.groupType)).filter(Boolean).join('/') || '—',
+        料厚: r.materialThickness || '—',
         边别: productSide,
+        产品类型: formatProductTypes(r.productType) || '—',
         [dimHeader]: dimension,
         表面处理: surface,
-        订单数量: r.orderQty,
+        [qtyHeaders.orderQty]: r.orderQty,
         订单交期: r.deliveryDate || '—',
-        外发回厂数: r.outsourceOwed == null ? '—' : r.returnedQty,
+        [qtyHeaders.returnedQty]: r.outsourceOwed == null ? '—' : r.returnedQty,
         车间: r.assemblyWorkshops.map((w) => label('assembly_workshop', w)).join('/') || '—',
-        完成数: r.assembledQty,
+        [qtyHeaders.assembledQty]: r.assembledQty,
         预计完成时间: r.nextAssemblyPlanDate || '—',
-        '订单数(支)': r.qtyPcs,
-        已入库数: r.inQty,
+        [qtyHeaders.qtyPcs]: r.qtyPcs,
+        [qtyHeaders.inQty]: r.inQty,
         入库时间: r.lastInboundDate || '—',
-        未入库数: r.productionOwed,
-        已出货数: r.outQty,
+        [qtyHeaders.productionOwed]: r.productionOwed,
+        [qtyHeaders.outQty]: r.outQty,
         出货时间: r.lastOutboundDate || '—',
-        未出货数: r.deliveryOwed,
-        库存数量: r.stockQty,
+        [qtyHeaders.deliveryOwed]: r.deliveryOwed,
+        [qtyHeaders.stockQty]: r.stockQty,
         状态: r.overdue ? '逾期' : r.deliveryOwed <= 0 ? '已交清' : '跟进中',
       });
 
@@ -927,12 +937,12 @@ export class OrderLedgerService {
     const totalRow = main.addRow({
       下单日期: '合计',
       [customerHeader]: `${summary.rows} 个订单产品`,
-      '订单数(支)': summary.totalQty,
-      已入库数: summary.totalIn,
-      未入库数: summary.totalProductionOwed,
-      已出货数: summary.totalOut,
-      未出货数: summary.totalDeliveryOwed,
-      库存数量: summary.totalStock,
+      [qtyHeaders.qtyPcs]: summary.totalQty,
+      [qtyHeaders.inQty]: summary.totalIn,
+      [qtyHeaders.productionOwed]: summary.totalProductionOwed,
+      [qtyHeaders.outQty]: summary.totalOut,
+      [qtyHeaders.deliveryOwed]: summary.totalDeliveryOwed,
+      [qtyHeaders.stockQty]: summary.totalStock,
     });
     detail.autoFilter = { from: { row: 1, column: 1 }, to: { row: detail.rowCount, column: detailHeaders.length } };
     styleLedgerExportSheet(main, mainHeaders, 2, totalRow);
@@ -940,8 +950,8 @@ export class OrderLedgerService {
 
     // 数量仍可计算，单位随记录显示在同一单元格。
     list.forEach((r, index) => {
-      const unit = unitLabel(r.unit).replace(/[\\"]/g, '\\$&');
-      if (unit) main.getRow(index + 3).getCell('订单数量').numFmt = `#,##0"${unit}"`;
+      const unit = ledgerOrderUnitLabel(r.unit).replace(/[\\"]/g, '\\$&');
+      main.getRow(index + 3).getCell(qtyHeaders.orderQty).numFmt = `#,##0"${unit}"`;
     });
 
     const footer = main.getCell(totalRow.number + 2, 1);

@@ -138,7 +138,7 @@
         <a class="toc-l3" href="#411-即时通知公告">4.11 即时通知公告</a>
         <a class="toc-l3" href="#412-库存盘点">4.12 库存盘点</a>
         <a class="toc-l2" href="#5-台账与统计口径系统核心">5. 台账与统计口径（系统核心）</a>
-        <a class="toc-l3" href="#51-订单跟踪台账核心页面按订单产品一行——列序对齐手工台账">5.1 订单跟踪台账（核心页面，按订单产品一行——列序对齐手工台账）</a>
+        <a class="toc-l3" href="#51-订单跟踪台账核心页面按订单产品一行">5.1 订单跟踪台账（核心页面，按订单产品一行）</a>
         <a class="toc-l3" href="#52-首页看板销售视角">5.2 首页看板（销售视角）</a>
         <a class="toc-l3" href="#521-数据可视化大屏只读">5.2.1 数据可视化大屏（只读）</a>
         <a class="toc-l3" href="#53-产品汇总查询财务需求「统计分析-→-产品汇总」">5.3 产品汇总查询（财务需求，「统计分析 → 产品汇总」）</a>
@@ -1338,13 +1338,17 @@
 <li>已记录的账面库存、计数历史、库存事件和原始凭证均可追溯。冻结检查、并发版本、幂等请求、非负结存、凭证与账面余额在事务内校验。库存核算按库存键独立重算，再与台账及报表核对。</li>
 </ul>
 <h2 id="5-台账与统计口径系统核心">5. 台账与统计口径（系统核心）<a class="anchor" href="#5-台账与统计口径系统核心" aria-hidden="true">#</a></h2>
-<h3 id="51-订单跟踪台账核心页面按订单产品一行——列序对齐手工台账">5.1 订单跟踪台账（核心页面，按<strong>订单产品</strong>一行——列序对齐手工台账）<a class="anchor" href="#51-订单跟踪台账核心页面按订单产品一行——列序对齐手工台账" aria-hidden="true">#</a></h3>
+<h3 id="51-订单跟踪台账核心页面按订单产品一行">5.1 订单跟踪台账（核心页面，按<strong>订单产品</strong>一行）<a class="anchor" href="#51-订单跟踪台账核心页面按订单产品一行" aria-hidden="true">#</a></h3>
 <p>台账主列表按下表排列。</p>
 <div class="table-wrap"><table><thead><tr>
 <th>台账列</th>
 <th>系统来源</th>
 </tr>
 </thead><tbody><tr>
+<td>序号</td>
+<td>按当前筛选和排序编号，跨页连续</td>
+</tr>
+<tr>
 <td>下单日期</td>
 <td>t_order.order_date</td>
 </tr>
@@ -1373,8 +1377,16 @@
 <td>该产品各 t_order_part_group.group_type 去重并列</td>
 </tr>
 <tr>
+<td>料厚</td>
+<td>该产品各 t_order_part_group.material_thickness 按组序去重，用「/」并列；无值显示「—」</td>
+</tr>
+<tr>
 <td>边别</td>
 <td>卡口产品按 t_order_product.product_side 显示「左」「右」或「左右成对」，非卡口产品显示「—」</td>
+</tr>
+<tr>
+<td>产品类型</td>
+<td>t_order_product.product_type 的中文组合，缺失显示「—」</td>
 </tr>
 <tr>
 <td>规格</td>
@@ -1386,43 +1398,43 @@
 </tr>
 <tr>
 <td>订单数量</td>
-<td>t_order_product.order_qty + unit（原始录入口径）</td>
+<td>t_order_product.order_qty + unit，随记录显示套或支，历史单位为空按支显示</td>
 </tr>
 <tr>
 <td>订单交期</td>
 <td>t_order_product.delivery_date</td>
 </tr>
 <tr>
-<td>外发回厂数</td>
-<td>该产品各部件组 Σt_outsource_part.return_qty；不走外发显示「—」</td>
+<td>外发回厂数(支)</td>
+<td>该产品各部件组 Σt_outsource_part.return_qty，按零件支数计；不走外发显示「—」</td>
 </tr>
 <tr>
-<td>组装车间 / 完成数 / 预计完成时间</td>
-<td>批次车间去重并列 / actual_date 非空批次数量合计 / 最早一批未完成批次 plan_date</td>
+<td>组装车间 / 完成数(支) / 预计完成时间</td>
+<td>批次车间去重并列 / actual_date 非空批次的成品支数合计 / 最早一批未完成批次 plan_date</td>
 </tr>
 <tr>
 <td>订单数(支)</td>
 <td>t_order_product.qty_pcs</td>
 </tr>
 <tr>
-<td>已入库数 / 入库时间</td>
-<td>完成数 / 最近一次已确认入向正单日期（含期初，红字本身不作为时间）</td>
+<td>已入库数(支) / 入库时间</td>
+<td>已入库成品支数 / 最近一次已确认入向正单日期（含期初，红字本身不作为时间）</td>
 </tr>
 <tr>
-<td>未入库数</td>
+<td>未入库数(支)</td>
 <td>成品欠数 = 订单数 − 已入库数</td>
 </tr>
 <tr>
-<td>已出货数 / 出货时间</td>
-<td>出库数 / 最近一次已确认销售出库正单日期（红字本身不作为时间）</td>
+<td>已出货数(支) / 出货时间</td>
+<td>已出库成品支数 / 最近一次已确认销售出库正单日期（红字本身不作为时间）</td>
 </tr>
 <tr>
-<td>未出货数</td>
-<td>发货欠数 = 订单数 − 已出货数（系统保留的双欠数补充列）</td>
+<td>未出货数(支)</td>
+<td>发货欠数 = 订单数 − 已出货数</td>
 </tr>
 <tr>
-<td>库存数量</td>
-<td>t_finished_balance 当前结存</td>
+<td>库存数量(支)</td>
+<td>t_finished_balance 的当前成品结存支数</td>
 </tr>
 <tr>
 <td>状态</td>

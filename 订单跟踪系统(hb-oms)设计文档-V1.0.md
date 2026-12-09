@@ -529,12 +529,13 @@ material_code、item_no 货号、product_name、product_type（多选组合，§
 
 ## 5. 台账与统计口径（系统核心）
 
-### 5.1 订单跟踪台账（核心页面，按**订单产品**一行——列序对齐手工台账）
+### 5.1 订单跟踪台账（核心页面，按**订单产品**一行）
 
 台账主列表按下表排列。
 
 | 台账列 | 系统来源 |
 |---|---|
+| 序号 | 按当前筛选和排序编号，跨页连续 |
 | 下单日期 | t_order.order_date |
 | 跟单员 | t_order.merchandiser |
 | 客户 | t_order.customer_name |
@@ -542,19 +543,21 @@ material_code、item_no 货号、product_name、product_type（多选组合，§
 | 产品代码 | t_order_product.item_no；历史为空时回落 material_code |
 | 产品名称 | t_order_product.product_name 原文；历史为空时回落系统拼接型号 |
 | 产品部件 | 该产品各 t_order_part_group.group_type 去重并列 |
+| 料厚 | 该产品各 t_order_part_group.material_thickness 按组序去重，用「/」并列；无值显示「—」 |
 | 边别 | 卡口产品按 t_order_product.product_side 显示「左」「右」或「左右成对」，非卡口产品显示「—」 |
+| 产品类型 | t_order_product.product_type 的中文组合，缺失显示「—」 |
 | 规格 | t_order_product.dimension_mm，按系统查看单位显示 mm / 寸 |
 | 表面处理 | t_order_product.surface_type（字典） |
-| 订单数量 | t_order_product.order_qty + unit（原始录入口径） |
+| 订单数量 | t_order_product.order_qty + unit，随记录显示套或支，历史单位为空按支显示 |
 | 订单交期 | t_order_product.delivery_date |
-| 外发回厂数 | 该产品各部件组 Σt_outsource_part.return_qty；不走外发显示「—」 |
-| 组装车间 / 完成数 / 预计完成时间 | 批次车间去重并列 / actual_date 非空批次数量合计 / 最早一批未完成批次 plan_date |
+| 外发回厂数(支) | 该产品各部件组 Σt_outsource_part.return_qty，按零件支数计；不走外发显示「—」 |
+| 组装车间 / 完成数(支) / 预计完成时间 | 批次车间去重并列 / actual_date 非空批次的成品支数合计 / 最早一批未完成批次 plan_date |
 | 订单数(支) | t_order_product.qty_pcs |
-| 已入库数 / 入库时间 | 完成数 / 最近一次已确认入向正单日期（含期初，红字本身不作为时间） |
-| 未入库数 | 成品欠数 = 订单数 − 已入库数 |
-| 已出货数 / 出货时间 | 出库数 / 最近一次已确认销售出库正单日期（红字本身不作为时间） |
-| 未出货数 | 发货欠数 = 订单数 − 已出货数（系统保留的双欠数补充列） |
-| 库存数量 | t_finished_balance 当前结存 |
+| 已入库数(支) / 入库时间 | 已入库成品支数 / 最近一次已确认入向正单日期（含期初，红字本身不作为时间） |
+| 未入库数(支) | 成品欠数 = 订单数 − 已入库数 |
+| 已出货数(支) / 出货时间 | 已出库成品支数 / 最近一次已确认销售出库正单日期（红字本身不作为时间） |
+| 未出货数(支) | 发货欠数 = 订单数 − 已出货数 |
+| 库存数量(支) | t_finished_balance 的当前成品结存支数 |
 | 状态 | 逾期 / 已交清 / 跟进中（按交期与未出货数派生） |
 
 聚合口径伪 SQL（实时聚合，无冗余列）：

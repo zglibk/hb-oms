@@ -67,6 +67,8 @@ export interface LedgerRow {
   assemblyWorkshops: string[];
   /** 部件组明细（展开行）：工艺属性 + 各组外发回厂进度 */
   partGroups: LedgerPartGroup[];
+  /** 按部件组顺序去重并列的料厚。 */
+  materialThickness: string;
   deliveryDate: string | null;
   isExport: number;
   exportCountry: string | null;

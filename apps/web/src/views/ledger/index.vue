@@ -89,8 +89,8 @@
         <div class="tip-bar__left">
           <el-icon><InfoFilled /></el-icon>
           <span>
-            列表顺序对齐原手工「订单跟踪」台账；<b>外发回厂数</b>按部件零件计，
-            订单、组装与仓库数量按成品支数计。悬停外发数量可看欠数，点行首箭头看逐笔明细。
+            <b>外发回厂数</b>按零件支数计，组装与仓库数量按成品支数计。
+            悬停外发回厂数可看欠数，点行首箭头看逐笔明细。
           </span>
         </div>
         <div class="tip-bar__right">
@@ -294,8 +294,14 @@
         <el-table-column label="产品部件" width="82" show-overflow-tooltip>
           <template #default="{ row }">{{ groupTypesText(row) }}</template>
         </el-table-column>
+        <el-table-column label="料厚" prop="materialThickness" width="88" align="center" show-overflow-tooltip>
+          <template #default="{ row }">{{ row.materialThickness || '—' }}</template>
+        </el-table-column>
         <el-table-column label="边别" prop="productSide" width="80" align="center">
           <template #default="{ row }">{{ row.socket ? labelOf(PRODUCT_SIDE_OPTIONS, row.productSide) : '—' }}</template>
+        </el-table-column>
+        <el-table-column label="产品类型" prop="productType" width="88" align="center" show-overflow-tooltip>
+          <template #default="{ row }">{{ formatProductTypes(row.productType) || '—' }}</template>
         </el-table-column>
         <el-table-column prop="dimensionMm" :label="dimColLabel" width="64" align="center">
           <template #default="{ row }">{{ dimText(row.dimensionMm) }}</template>
@@ -306,18 +312,18 @@
             <span v-else>—</span>
           </template>
         </el-table-column>
-        <el-table-column prop="orderQty" label="订单数量" width="72" align="center">
-          <template #default="{ row }">{{ row.orderQty }}{{ unitLabel(row.unit) }}</template>
+        <el-table-column prop="orderQty" :label="LEDGER_QUANTITY_HEADERS.orderQty" width="72" align="center">
+          <template #default="{ row }">{{ row.orderQty }}{{ ledgerOrderUnitLabel(row.unit) }}</template>
         </el-table-column>
         <el-table-column prop="deliveryDate" sortable="custom" label="订单交期" width="88" align="center">
           <template #default="{ row }">
             <span :class="{ 'num-overdue': row.overdue }">{{ dateText(row.deliveryDate) }}</span>
           </template>
         </el-table-column>
-        <el-table-column prop="returnedQty" label="外发回厂数" width="78" align="center">
+        <el-table-column prop="returnedQty" :label="LEDGER_QUANTITY_HEADERS.returnedQty" width="88" align="center">
           <template #default="{ row }">
             <span v-if="row.outsourceOwed == null" class="num-na">—</span>
-            <span v-else :title="`外发欠数：${row.outsourceOwed}`">{{ row.returnedQty }}</span>
+            <span v-else :title="`外发欠数：${row.outsourceOwed} 支`">{{ row.returnedQty }}</span>
           </template>
         </el-table-column>
 
@@ -330,7 +336,7 @@
               <span v-else>—</span>
             </template>
           </el-table-column>
-          <el-table-column prop="assembledQty" label="完成数" width="64" align="center">
+          <el-table-column prop="assembledQty" :label="LEDGER_QUANTITY_HEADERS.assembledQty" width="68" align="center">
             <template #default="{ row }">
               <span
                 :class="{ 'num-ok': row.assemblyPendingQty <= 0 }"
@@ -351,23 +357,23 @@
           </el-table-column>
         </el-table-column>
 
-        <el-table-column prop="qtyPcs" label="订单数(支)" width="68" align="center" class-name="col-key">
+        <el-table-column prop="qtyPcs" :label="LEDGER_QUANTITY_HEADERS.qtyPcs" width="68" align="center" class-name="col-key">
           <template #default="{ row }">{{ row.qtyPcs }}</template>
         </el-table-column>
 
         <el-table-column label="成品仓库进销存" align="center">
-          <el-table-column prop="inQty" label="已入库数" width="68" align="center" class-name="col-key">
+          <el-table-column prop="inQty" :label="LEDGER_QUANTITY_HEADERS.inQty" width="80" align="center" class-name="col-key">
             <template #default="{ row }"><span class="num-ok">{{ row.inQty }}</span></template>
           </el-table-column>
           <el-table-column label="入库时间" width="82" align="center">
             <template #default="{ row }">{{ dateText(row.lastInboundDate) }}</template>
           </el-table-column>
-          <el-table-column prop="productionOwed" label="未入库数" width="68" align="center" class-name="col-key">
+          <el-table-column prop="productionOwed" :label="LEDGER_QUANTITY_HEADERS.productionOwed" width="80" align="center" class-name="col-key">
             <template #default="{ row }">
               <span :class="owedClass(row.productionOwed)">{{ row.productionOwed }}</span>
             </template>
           </el-table-column>
-          <el-table-column prop="outQty" label="已出货数" width="68" align="center" class-name="col-key">
+          <el-table-column prop="outQty" :label="LEDGER_QUANTITY_HEADERS.outQty" width="80" align="center" class-name="col-key">
             <template #default="{ row }">{{ row.outQty }}</template>
           </el-table-column>
           <el-table-column label="出货时间" width="86" align="center">
@@ -381,12 +387,12 @@
             </template>
             <template #default="{ row }">{{ dateText(row.lastOutboundDate) }}</template>
           </el-table-column>
-          <el-table-column prop="deliveryOwed" label="未出货数" width="68" align="center" class-name="col-key">
+          <el-table-column prop="deliveryOwed" :label="LEDGER_QUANTITY_HEADERS.deliveryOwed" width="80" align="center" class-name="col-key">
             <template #default="{ row }">
               <span :class="owedClass(row.deliveryOwed)">{{ row.deliveryOwed }}</span>
             </template>
           </el-table-column>
-          <el-table-column prop="stockQty" label="库存数量" width="68" align="center" class-name="col-key">
+          <el-table-column prop="stockQty" :label="LEDGER_QUANTITY_HEADERS.stockQty" width="80" align="center" class-name="col-key">
             <template #default="{ row }"><span class="num-info">{{ row.stockQty }}</span></template>
           </el-table-column>
         </el-table-column>
@@ -427,14 +433,13 @@ import {
   type LedgerRowDetail,
   type LedgerSummary,
 } from '@/api/ledger';
-import { type LedgerSortField, type LedgerSortOrder } from '@hb-oms/shared';
+import { LEDGER_QUANTITY_HEADERS, formatProductTypes, ledgerOrderUnitLabel, type LedgerSortField, type LedgerSortOrder } from '@hb-oms/shared';
 import { useExcelExport } from '@/composables/useExcelExport';
 import { useDebouncedSearch } from '@/composables/useDebouncedSearch';
 import { useTableViewport } from '@/composables/useTableViewport';
 import {
   PRODUCT_SIDE_OPTIONS,
   PRODUCT_TYPE_OPTIONS,
-  UNIT_OPTIONS,
   DIMENSION_UNIT,
   FINISHED_BIZ_TYPE_OPTIONS,
   sideLabel,
@@ -741,9 +746,6 @@ function outsourceSideText(row: { side: string; legacyUnassigned?: boolean }): s
 function dictLabel(opts: Array<{ label: string; value: string }>, v: string | null): string {
   if (!v) return '—';
   return opts.find((o) => o.value === v)?.label ?? v;
-}
-function unitLabel(v: string | null): string {
-  return UNIT_OPTIONS.find((o) => o.value === v)?.label ?? (v ?? '');
 }
 function dateText(v: string | null): string {
   return v ? String(v).slice(0, 10) : '—';
