@@ -22,6 +22,7 @@ import {
   partGroupLabel,
   partGroupSideQtyRows,
   productLevelModel,
+  railSectionLabel,
   UNIT_OPTIONS,
   sanitizeItemCode,
 } from '@hb-oms/shared';
@@ -821,8 +822,8 @@ export class OrderLedgerService {
     const detail = workbook.addWorksheet('部件组明细');
     const qtyHeaders = LEDGER_QUANTITY_HEADERS;
     const mainSections: Array<string | { title: string; headers: string[] }> = [
-      '序号', '下单日期', '跟单员', customerHeader, '生产单号', '产品代码', '产品名称', '产品部件', '料厚', '边别',
-      '产品类型', dimHeader, '表面处理', qtyHeaders.orderQty, '单位', '订单交期', qtyHeaders.returnedQty,
+      '序号', '下单日期', '跟单员', customerHeader, '生产单号', '产品代码', '产品名称', '轨道节数', '产品部件',
+      '料厚', '边别', '产品类型', dimHeader, '表面处理', qtyHeaders.orderQty, '单位', '订单交期', qtyHeaders.returnedQty,
       { title: '组装', headers: ['车间', qtyHeaders.assembledQty, '预计完成时间'] },
       qtyHeaders.qtyPcs,
       {
@@ -875,6 +876,7 @@ export class OrderLedgerService {
         生产单号: productionNo,
         产品代码: productCode,
         产品名称: productName,
+        轨道节数: railSectionLabel(r.railSection) || '—',
         产品部件: r.partGroups.map((group) => partGroupLabel(group.groupType)).filter(Boolean).join('/') || '—',
         料厚: r.materialThickness || '—',
         边别: productSide,

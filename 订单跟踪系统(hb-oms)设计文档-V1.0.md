@@ -542,6 +542,7 @@ material_code、item_no 货号、product_name、product_type（多选组合，§
 | 生产单号 | t_order.production_no；缺失时页面回落系统订单号 t_order.order_no |
 | 产品代码 | t_order_product.item_no；历史为空时回落 material_code |
 | 产品名称 | t_order_product.product_name 原文；历史为空时回落系统拼接型号 |
+| 轨道节数 | t_order_product.rail_section，显示「二节轨」或「三节轨」，缺失时显示「—」 |
 | 产品部件 | 该产品各 t_order_part_group.group_type 去重并列 |
 | 料厚 | 该产品各 t_order_part_group.material_thickness 按组序去重，用「/」并列；无值显示「—」 |
 | 边别 | 卡口产品按 t_order_product.product_side 显示「左」「右」或「左右成对」，非卡口产品显示「—」 |

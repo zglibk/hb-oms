@@ -291,6 +291,9 @@
         <el-table-column label="产品名称" prop="productName" min-width="104" class-name="col-left" show-overflow-tooltip>
           <template #default="{ row }">{{ row.productName || row.productModel || '—' }}</template>
         </el-table-column>
+        <el-table-column label="轨道节数" prop="railSection" width="80" align="center" show-overflow-tooltip>
+          <template #default="{ row }">{{ railSectionLabel(row.railSection) || '—' }}</template>
+        </el-table-column>
         <el-table-column label="产品部件" width="82" show-overflow-tooltip>
           <template #default="{ row }">{{ groupTypesText(row) }}</template>
         </el-table-column>
@@ -444,6 +447,7 @@ import {
   FINISHED_BIZ_TYPE_OPTIONS,
   sideLabel,
   partGroupLabel,
+  railSectionLabel,
   parseProductTypes,
   labelOf,
 } from '@/constants/dict';
