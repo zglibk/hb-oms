@@ -822,7 +822,7 @@ export class OrderLedgerService {
     const qtyHeaders = LEDGER_QUANTITY_HEADERS;
     const mainSections: Array<string | { title: string; headers: string[] }> = [
       '序号', '下单日期', '跟单员', customerHeader, '生产单号', '产品代码', '产品名称', '产品部件', '料厚', '边别',
-      '产品类型', dimHeader, '表面处理', qtyHeaders.orderQty, '订单交期', qtyHeaders.returnedQty,
+      '产品类型', dimHeader, '表面处理', qtyHeaders.orderQty, '单位', '订单交期', qtyHeaders.returnedQty,
       { title: '组装', headers: ['车间', qtyHeaders.assembledQty, '预计完成时间'] },
       qtyHeaders.qtyPcs,
       {
@@ -882,6 +882,7 @@ export class OrderLedgerService {
         [dimHeader]: dimension,
         表面处理: surface,
         [qtyHeaders.orderQty]: r.orderQty,
+        单位: ledgerOrderUnitLabel(r.unit),
         订单交期: r.deliveryDate || '—',
         [qtyHeaders.returnedQty]: r.outsourceOwed == null ? '—' : r.returnedQty,
         车间: r.assemblyWorkshops.map((w) => label('assembly_workshop', w)).join('/') || '—',
@@ -947,12 +948,6 @@ export class OrderLedgerService {
     detail.autoFilter = { from: { row: 1, column: 1 }, to: { row: detail.rowCount, column: detailHeaders.length } };
     styleLedgerExportSheet(main, mainHeaders, 2, totalRow);
     styleLedgerExportSheet(detail, detailHeaders, 1);
-
-    // 数量仍可计算，单位随记录显示在同一单元格。
-    list.forEach((r, index) => {
-      const unit = ledgerOrderUnitLabel(r.unit).replace(/[\\"]/g, '\\$&');
-      main.getRow(index + 3).getCell(qtyHeaders.orderQty).numFmt = `#,##0"${unit}"`;
-    });
 
     const footer = main.getCell(totalRow.number + 2, 1);
     footer.value = `导出时间：${businessToday()} | 订单产品：${list.length} 行 | 部件明细：${detail.rowCount - 1} 行`;
