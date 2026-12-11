@@ -814,8 +814,10 @@ export class OrderLedgerService {
       inchToMm,
       dimensionViewUnit: defaultDimensionViewUnit,
     } = await this.systemConfig.getFeatureFlags();
-    const viewUnit = dimensionViewUnit ?? defaultDimensionViewUnit;
-    const dimHeader = viewUnit === DIMENSION_UNIT.INCH ? '规格(寸)' : '规格(mm)';
+    const mmHeader = '规格(mm)';
+    const inchHeader = '规格(寸)';
+    const detailInInches = (dimensionViewUnit ?? defaultDimensionViewUnit) === DIMENSION_UNIT.INCH;
+    const detailDimHeader = detailInInches ? inchHeader : mmHeader;
 
     const workbook = createWorkbook();
     const main = workbook.addWorksheet('订单跟踪台账');
@@ -823,7 +825,7 @@ export class OrderLedgerService {
     const qtyHeaders = LEDGER_QUANTITY_HEADERS;
     const mainSections: Array<string | { title: string; headers: string[] }> = [
       '序号', '下单日期', '跟单员', customerHeader, '生产单号', '产品代码', '产品名称', '轨道节数', '产品部件',
-      '料厚', '边别', '产品类型', dimHeader, '表面处理', qtyHeaders.orderQty, '单位', '订单交期', qtyHeaders.returnedQty,
+      '料厚', '边别', '产品类型', mmHeader, inchHeader, '表面处理', qtyHeaders.orderQty, '单位', '订单交期', qtyHeaders.returnedQty,
       { title: '组装', headers: ['车间', qtyHeaders.assembledQty, '预计完成时间'] },
       qtyHeaders.qtyPcs,
       {
@@ -853,7 +855,7 @@ export class OrderLedgerService {
     const detailHeaders = [
       '主表序号', '生产单号', '产品代码', '产品名称', '产品边别', '组类型', '部件边别',
       '部件数量(支)', '已回货(支)', '外发欠数(支)', '生产图号', '版本', '料厚',
-      customerHeader, '客户PO#', '系统订单号', '订单产品行ID', '部件组ID', '产品类型', dimHeader, '表面处理',
+      customerHeader, '客户PO#', '系统订单号', '订单产品行ID', '部件组ID', '产品类型', detailDimHeader, '表面处理',
       ...(colorFieldEnabled ? ['颜色'] : []), ...(customerDrawingNoEnabled ? ['客户图号'] : []),
       '业务员', '客户物料编码', '最近实际完成',
     ];
@@ -865,7 +867,8 @@ export class OrderLedgerService {
       const productCode = r.itemNo || r.materialCode || '—';
       const productName = r.productName || r.productModel || '—';
       const productSide = r.socket ? exportProductSide(true, r.productSide) || r.productSide : '—';
-      const dimension = formatDimensionView(r.dimensionMm, viewUnit, inchToMm) || '—';
+      const mmDimension = formatDimensionView(r.dimensionMm, DIMENSION_UNIT.MM) || '—';
+      const inchDimension = formatDimensionView(r.dimensionMm, DIMENSION_UNIT.INCH, inchToMm) || '—';
       const surface = label('surface_type', r.surfaceType) || '—';
       const customerLabel = customer.label(r) || '—';
       main.addRow({
@@ -881,7 +884,8 @@ export class OrderLedgerService {
         料厚: r.materialThickness || '—',
         边别: productSide,
         产品类型: formatProductTypes(r.productType) || '—',
-        [dimHeader]: dimension,
+        [mmHeader]: mmDimension,
+        [inchHeader]: inchDimension,
         表面处理: surface,
         [qtyHeaders.orderQty]: r.orderQty,
         单位: ledgerOrderUnitLabel(r.unit),
@@ -925,7 +929,7 @@ export class OrderLedgerService {
             订单产品行ID: r.orderProductId,
             部件组ID: group.orderPartGroupId,
             产品类型: productType,
-            [dimHeader]: dimension,
+            [detailDimHeader]: detailInInches ? inchDimension : mmDimension,
             表面处理: surface,
             ...(colorFieldEnabled ? { 颜色: r.color } : {}),
             ...(customerDrawingNoEnabled ? { 客户图号: r.customerDrawingNo } : {}),
