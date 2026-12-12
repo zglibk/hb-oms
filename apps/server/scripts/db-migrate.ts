@@ -164,6 +164,7 @@ const MIGRATIONS: string[] = [
   // 更新日志 v1.4.0（仅数据，按版本判重以保留后台编辑结果）。
   'migration-changelog-v1.4.0.sql',
   'migration-changelog-v1.5.0.sql',
+  'migration-finished-stock-column-preferences.sql',
 ];
 
 /**
@@ -215,6 +216,7 @@ const expectedColumns = [
   't_unassigned_finished_stock.origin_line_id',
   't_user.token_invalid_before',
   't_user.changelog_seen_id',
+  't_user.finished_stock_hidden_columns',
   't_system_config.screen_key_hash',
   't_dict.parent_value',
   't_operation_log.biz_type',

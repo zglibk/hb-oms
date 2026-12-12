@@ -5,6 +5,7 @@ import {
   PrimaryGeneratedColumn,
   UpdateDateColumn,
 } from 'typeorm';
+import type { FinishedStockColumnKey } from '@hb-oms/shared';
 
 @Entity('t_user')
 export class User {
@@ -64,6 +65,10 @@ export class User {
    */
   @Column({ name: 'changelog_seen_id', type: 'int', nullable: true })
   changelogSeenId: number | null;
+
+  /** NULL 表示从未保存，空数组表示显示全部可选列。 */
+  @Column({ name: 'finished_stock_hidden_columns', type: 'json', nullable: true, select: false })
+  finishedStockHiddenColumns: FinishedStockColumnKey[] | null;
 
   @Column({ nullable: true })
   remark: string;

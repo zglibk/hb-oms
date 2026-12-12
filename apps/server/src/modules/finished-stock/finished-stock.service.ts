@@ -3,7 +3,7 @@ import { dirname } from 'node:path';
 import { CustomerDisplayService, orderCustomerCodeSql, type CustomerReference } from '../../common/services/customer-display.service';
 import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
-import { DataSource, EntityManager, Repository, SelectQueryBuilder } from 'typeorm';
+import { DataSource, EntityManager, In, Repository, SelectQueryBuilder } from 'typeorm';
 import {
   DIMENSION_UNIT,
   FINISHED_BIZ_TYPE,
@@ -32,13 +32,16 @@ import { keywordContainsSql, splitSearchKeywords } from '../../common/utils/keyw
 import { FinishedDoc } from './entities/finished-doc.entity';
 import { FinishedItem } from './entities/finished-item.entity';
 import { FinishedBalance } from './entities/finished-balance.entity';
+import { User } from '../system/entities/user.entity';
 import {
   ConfirmFinishedDocDto,
   CreateFinishedDocDto,
   QueryBalanceDto,
   QueryFinishedDocDto,
+  QueryFinishedLineDto,
   QueryStockGroupOptionDto,
   ReverseFinishedDocDto,
+  SaveFinishedStockColumnsDto,
   UpdateFinishedDocDto,
 } from './dto/finished-stock.dto';
 import { loadInboundQuota, quotaKey } from '../assembly/assembly-quota.util';
@@ -176,6 +179,24 @@ export class FinishedStockService {
 
   /* ==================== 查询 ==================== */
 
+  async getColumnPreferences(userId: number) {
+    const user = await this.dataSource.getRepository(User).findOne({
+      select: { id: true, finishedStockHiddenColumns: true }, where: { id: userId },
+    });
+    if (!user) throw new NotFoundException('用户不存在');
+    return { hiddenColumns: user.finishedStockHiddenColumns };
+  }
+
+  async saveColumnPreferences(userId: number, dto: SaveFinishedStockColumnsDto) {
+    const update = this.dataSource.getRepository(User).createQueryBuilder().update()
+      .set({ finishedStockHiddenColumns: dto.hiddenColumns, updatedAt: () => 'updated_at' })
+      .where('id = :userId', { userId });
+    // 多台设备同时带入旧偏好时只初始化一次，避免覆盖已保存的账号设置。
+    if (dto.onlyIfUnset) update.andWhere('finished_stock_hidden_columns IS NULL');
+    const result = await update.execute();
+    return result.affected ? { hiddenColumns: dto.hiddenColumns } : this.getColumnPreferences(userId);
+  }
+
   /** 列表每行附带 `canModify`，供前端禁用草稿的编辑、作废与确认按钮。 */
   async findList(query: QueryFinishedDocDto, user: CurrentUserPayload) {
     const page = query.page ?? 1;
@@ -200,6 +221,59 @@ export class FinishedStockService {
       page,
       pageSize,
     };
+  }
+
+  /** 命中整张单据后逐明细分页。旧单没有明细时保留一行供核对和操作。 */
+  async findLines(query: QueryFinishedLineDto, user: CurrentUserPayload) {
+    const page = query.page ?? 1;
+    const pageSize = query.pageSize ?? 20;
+    const owner = orderOwnerId(user);
+    const inchFactor = query.dimensionInch == null ? undefined : (await this.systemConfig.getFeatureFlags()).inchToMm;
+    const { total, references, docs, items, totals } = await this.dataSource.transaction('REPEATABLE READ', async (manager) => {
+      const qb = (await this.buildDocQuery(query, owner, manager, inchFactor))
+        .leftJoin(FinishedItem, 'line', 'line.docId = d.id');
+      const count = await qb.clone().select('COUNT(*)', 'total').orderBy().getRawOne<{ total: string }>();
+      const total = Number(count?.total ?? 0);
+      if (page > Math.ceil(total / pageSize)) return { total, references: [], docs: [], items: [], totals: [] };
+      const references = await qb.select('d.id', 'docId').addSelect('line.id', 'itemId')
+        .orderBy('d.docDate', 'DESC')
+        .addOrderBy('line.productionNo', 'ASC')
+        .addOrderBy('line.productName', 'ASC')
+        .addOrderBy('line.customerName', 'ASC')
+        // 同日同生产单、产品和客户时保留原有单据和单内顺序，保证分页稳定。
+        .addOrderBy('d.id', 'DESC')
+        .addOrderBy('line.sort', 'ASC').addOrderBy('line.id', 'ASC')
+        .offset((page - 1) * pageSize).limit(pageSize)
+        .getRawMany<{ docId: number; itemId: number | null }>();
+      const docIds = [...new Set(references.map(({ docId }) => docId))];
+      const itemIds = references.flatMap(({ itemId }) => itemId == null ? [] : [itemId]);
+      const docs = await manager.getRepository(FinishedDoc).findBy({ id: In(docIds) });
+      const itemRepo = manager.getRepository(FinishedItem);
+      const items = await this.enrichListItems(await itemRepo.findBy({ id: In(itemIds) }), manager);
+      const totals = await itemRepo.createQueryBuilder('i')
+        .select('i.docId', 'docId').addSelect('COUNT(*)', 'itemCount').addSelect('SUM(i.quantity)', 'totalQty')
+        .where('i.docId IN (:...docIds)', { docIds }).groupBy('i.docId')
+        .getRawMany<{ docId: number; itemCount: string; totalQty: string }>();
+      return { total, references, docs, items, totals };
+    });
+    if (!docs.length) return { list: [], total, page, pageSize };
+
+    const editable = await this.ownership.canModifyMany('finished', docs, user);
+    const totalsByDoc = new Map(totals.map((row) => [row.docId, row]));
+    const docsById = new Map(docs.map((doc, index) => {
+      const counts = totalsByDoc.get(doc.id);
+      return [doc.id, Object.assign(doc, {
+        itemCount: Number(counts?.itemCount ?? 0),
+        totalQty: Number(counts?.totalQty ?? 0),
+        canModify: editable[index],
+      })] as const;
+    }));
+    const itemsById = new Map(items.map((item) => [item.id, item]));
+    const list = references.map(({ docId, itemId }) => ({
+      doc: docsById.get(docId)!,
+      item: itemId === null ? null : itemsById.get(itemId)!,
+    }));
+    return { list, total, page, pageSize };
   }
 
   /** 列表与导出共享单据筛选及整单归属校验。 */
@@ -268,22 +342,26 @@ export class FinishedStockService {
   private async loadListItems(docIds: number[], owner: number | null, manager?: EntityManager) {
     const byDoc = new Map<number, FinishedListItem[]>();
     if (!docIds.length) return byDoc;
-    const items = await this.loadVisibleItems(docIds, owner, true, manager);
+    const items = await this.enrichListItems(await this.loadVisibleItems(docIds, owner, true, manager), manager);
+    items.forEach((it) => {
+      const arr = byDoc.get(it.docId) ?? [];
+      arr.push(it);
+      byDoc.set(it.docId, arr);
+    });
+    return byDoc;
+  }
+
+  private async enrichListItems(items: FinishedItem[], manager?: EntityManager): Promise<FinishedListItem[]> {
+    if (!items.length) return [];
     const productIds = items.map((it) => it.orderProductId);
     const [itemSnapshots, thicknessByProduct] = await Promise.all([
       this.productSnapshot.load(manager ?? null, productIds, { includeCancelledOrder: true }),
       this.loadThicknessByProduct(productIds, manager),
     ]);
-    items.forEach((it) => {
-      const arr = byDoc.get(it.docId) ?? [];
-      arr.push(Object.assign(it, {
-        groupTypes: itemSnapshots.get(it.orderProductId)?.groupTypes ?? [],
-        materialThickness: thicknessByProduct.get(it.orderProductId) ?? null,
-      }));
-      byDoc.set(it.docId, arr);
-    });
-
-    return byDoc;
+    return items.map((it) => Object.assign(it, {
+      groupTypes: itemSnapshots.get(it.orderProductId)?.groupTypes ?? [],
+      materialThickness: thicknessByProduct.get(it.orderProductId) ?? null,
+    }));
   }
 
   /** 详情附带 `canModify` 与 `editors`，供草稿编辑页展示修改权限。 */

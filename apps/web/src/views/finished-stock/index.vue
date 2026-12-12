@@ -1,67 +1,78 @@
 <template>
   <div class="page page--table-viewport">
     <el-card shadow="never" class="filter-card finished-stock-filter-card">
-      <el-form label-position="top" class="finished-stock-query" aria-label="成品出入库查询" @submit.prevent="runKeywordSearch">
-        <el-form-item label="生产单号" class="query-production-no">
-          <el-input
-            v-model="query.productionNo" maxlength="64" placeholder="模糊匹配"
-            @input="scheduleKeywordSearch" @keyup.enter="runKeywordSearch"
-          />
-        </el-form-item>
-        <el-form-item label="产品名称" class="query-product-name">
-          <el-input
-            v-model="query.productName" maxlength="128" placeholder="模糊匹配"
-            @input="scheduleKeywordSearch" @keyup.enter="runKeywordSearch"
-          />
-        </el-form-item>
-        <el-form-item label="组类型">
-          <el-select v-model="query.groupType" clearable placeholder="全部" @change="runKeywordSearch">
-            <el-option v-for="o in PRODUCT_GROUP_TYPE_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="产品规格" class="query-dimension">
-          <el-input-number
-            class="dimension-filter"
-            :model-value="query.dimensionValue" :controls="false" :max="2147483647"
-            :min="query.dimensionUnit === DIMENSION_UNIT.MM ? 1 : 0.01"
-            :precision="query.dimensionUnit === DIMENSION_UNIT.MM ? 0 : undefined"
-            placeholder="全部"
-            @update:model-value="updateDimensionFilter" @keyup.enter="runKeywordSearch"
-          >
-            <template #suffix>
-              <select v-model="query.dimensionUnit" class="dimension-filter-unit" aria-label="产品规格单位" @change="runKeywordSearch">
-                <option :value="DIMENSION_UNIT.MM">mm</option>
-                <option :value="DIMENSION_UNIT.INCH">英寸</option>
-              </select>
-            </template>
-          </el-input-number>
-        </el-form-item>
-        <el-form-item label="业务类型">
-          <el-select v-model="query.bizType" clearable placeholder="全部" @change="runKeywordSearch">
-            <el-option v-for="o in FINISHED_BIZ_TYPE_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="状态">
-          <el-select v-model="query.status" clearable placeholder="全部" @change="runKeywordSearch">
-            <el-option v-for="o in FINISHED_DOC_STATUS" :key="o.value" :label="o.label" :value="o.value" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="单据日期" class="query-date">
-          <el-date-picker
-            v-model="dateRange" type="daterange" value-format="YYYY-MM-DD"
-            start-placeholder="开始" end-placeholder="结束" :single-panel="isMobile"
-            popper-class="finished-stock-date-popper" @change="runKeywordSearch"
-          />
-        </el-form-item>
-        <el-form-item label="关键字" class="query-keyword">
-          <el-input
-            v-model="query.keyword" maxlength="255" placeholder="多个词用空格或逗号分隔"
-            @input="scheduleKeywordSearch" @keyup.enter="runKeywordSearch"
-          />
-        </el-form-item>
-        <div class="query-actions">
-          <el-button type="primary" :icon="Search" @click="runKeywordSearch">查询</el-button>
-          <el-button :icon="RefreshLeft" @click="resetFilters">重置</el-button>
+      <filter-more-toggle
+        v-model="showQueryFilters" :count="appliedFilterCount" class="query-toggle"
+        label="展开查询条件" expanded-label="收起查询条件" aria-controls="finished-stock-query"
+      />
+      <el-form
+        v-show="showQueryFilters" id="finished-stock-query" label-position="top"
+        class="finished-stock-query form-inline-mobile" aria-label="成品出入库查询" @submit.prevent="runKeywordSearch"
+      >
+        <div class="query-fields">
+          <el-form-item label="生产单号" class="query-production-no">
+            <el-input
+              v-model="query.productionNo" maxlength="64" placeholder="模糊匹配"
+              @input="scheduleKeywordSearch" @keyup.enter="runKeywordSearch"
+            />
+          </el-form-item>
+          <el-form-item label="产品名称" class="query-product-name">
+            <el-input
+              v-model="query.productName" maxlength="128" placeholder="模糊匹配"
+              @input="scheduleKeywordSearch" @keyup.enter="runKeywordSearch"
+            />
+          </el-form-item>
+          <el-form-item label="组类型" class="query-group-type">
+            <el-select v-model="query.groupType" clearable placeholder="全部" @change="runKeywordSearch">
+              <el-option v-for="o in PRODUCT_GROUP_TYPE_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="产品规格" class="query-dimension">
+            <el-input-number
+              class="dimension-filter"
+              :model-value="query.dimensionValue" :controls="false" :max="2147483647"
+              :min="query.dimensionUnit === DIMENSION_UNIT.MM ? 1 : 0.01"
+              :precision="query.dimensionUnit === DIMENSION_UNIT.MM ? 0 : undefined"
+              placeholder="全部"
+              @update:model-value="updateDimensionFilter" @keyup.enter="runKeywordSearch"
+            >
+              <template #suffix>
+                <select v-model="query.dimensionUnit" class="dimension-filter-unit" aria-label="产品规格单位" @change="runKeywordSearch">
+                  <option :value="DIMENSION_UNIT.MM">mm</option>
+                  <option :value="DIMENSION_UNIT.INCH">英寸</option>
+                </select>
+              </template>
+            </el-input-number>
+          </el-form-item>
+          <el-form-item label="业务类型" class="query-biz-type">
+            <el-select v-model="query.bizType" clearable placeholder="全部" @change="runKeywordSearch">
+              <el-option v-for="o in FINISHED_BIZ_TYPE_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
+            </el-select>
+          </el-form-item>
+          <el-form-item label="状态" class="query-status">
+            <el-select v-model="query.status" clearable placeholder="全部" @change="runKeywordSearch">
+              <el-option v-for="o in FINISHED_DOC_STATUS" :key="o.value" :label="o.label" :value="o.value" />
+            </el-select>
+          </el-form-item>
+        </div>
+        <div class="query-tail">
+          <el-form-item label="单据日期" class="query-date">
+            <el-date-picker
+              v-model="dateRange" type="daterange" value-format="YYYY-MM-DD"
+              start-placeholder="开始" end-placeholder="结束" :single-panel="isMobile"
+              popper-class="finished-stock-date-popper" @change="runKeywordSearch"
+            />
+          </el-form-item>
+          <el-form-item label="关键字" class="query-keyword">
+            <el-input
+              v-model="query.keyword" maxlength="255" placeholder="多个词用空格或逗号分隔"
+              @input="scheduleKeywordSearch" @keyup.enter="runKeywordSearch"
+            />
+          </el-form-item>
+          <div class="query-actions">
+            <el-button type="primary" :icon="Search" @click="runKeywordSearch">查询</el-button>
+            <el-button :icon="RefreshLeft" @click="resetFilters">重置</el-button>
+          </div>
         </div>
       </el-form>
     </el-card>
@@ -104,118 +115,110 @@
             </el-dropdown-menu>
           </template>
         </el-dropdown>
-        <span class="tip">
-          入库受<b>装配闸门</b>约束：可入库量 = 已完成装配 − 已入库；已确认单据只能红字冲销，不能修改。
-        </span>
+        <div class="toolbar-settings">
+          <el-tooltip :content="STOCK_OPERATION_TIP" :trigger="['hover', 'focus', 'click']" placement="top">
+            <el-button size="small" type="warning" text circle :icon="QuestionFilled" aria-label="入库与单据操作说明" />
+          </el-tooltip>
+          <el-button size="small" :icon="SetUp" :loading="columnSettingsLoading" @click="openColumnSettings">显示列设置</el-button>
+        </div>
       </div>
 
       <app-table
         ref="table"
+        class="finished-stock-table"
         viewport
         :data="list"
         v-loading="loading"
         border
         stripe
+        :serial="!hiddenColumns.has('serial')"
+        :serial-width="48"
         :page="query.page"
         :page-size="query.pageSize"
-        row-key="id"
+        :row-key="lineKey"
       >
-        <el-table-column type="expand" width="36" fixed="left">
-          <template #default="{ row }">
-            <div class="app-table-detail">
-              <table class="app-table-detail__table">
-                <thead>
-                  <tr>
-                    <th scope="col">序号</th><th scope="col">单据日期</th><th scope="col">业务类型</th>
-                    <th scope="col">单号</th><th scope="col">生产单号</th><th scope="col">产品名称</th>
-                    <th scope="col">组类型</th><th scope="col">规格</th><th scope="col">表面处理</th>
-                    <th scope="col">边别</th><th scope="col">单位</th><th scope="col">数量</th><th scope="col">备注</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  <tr v-for="(it, index) in row.items" :key="it.id">
-                    <td class="app-table-detail__center">{{ index + 1 }}</td>
-                    <td class="app-table-detail__center">{{ dateText(row.docDate) }}</td>
-                    <td class="app-table-detail__center">{{ labelOf(FINISHED_BIZ_TYPE_OPTIONS, row.bizType) }}</td>
-                    <td>{{ row.docNo }}</td>
-                    <td>{{ it.productionNo || '—' }}</td>
-                    <td>{{ it.productName || '—' }}</td>
-                    <td class="app-table-detail__center">{{ groupTypeText(it) }}</td>
-                    <td class="app-table-detail__center">{{ it.dimensionText || '—' }}</td>
-                    <td class="app-table-detail__center">{{ surfaceLabel(it.surfaceType) }}</td>
-                    <td class="app-table-detail__center">{{ sideLabel(it.side) || '—' }}</td>
-                    <td class="app-table-detail__center">支</td>
-                    <td class="app-table-detail__center">{{ it.quantity }}</td>
-                    <td class="app-table-detail__ellipsis" :title="it.remark || ''">{{ it.remark || '—' }}</td>
-                  </tr>
-                </tbody>
-              </table>
-            </div>
-          </template>
+        <el-table-column v-if="!hiddenColumns.has('docDate')" :label="columnLabels.docDate" width="90" align="center">
+          <template #default="{ row: { doc } }">{{ dateText(doc.docDate) }}</template>
         </el-table-column>
-        <el-table-column label="单号" width="140" fixed="left">
-          <template #default="{ row }">
-            {{ row.docNo }}<audit-info mode="inline" :row="row" />
-          </template>
-        </el-table-column>
-        <!-- 生产单号取自明细快照：一张单可以跨多张订单，故去重后并列（明细见展开行） -->
-        <el-table-column label="生产单号" width="130" show-overflow-tooltip>
-          <template #default="{ row }">{{ productionNos(row) }}</template>
-        </el-table-column>
-        <el-table-column label="业务类型" width="90" align="center">
-          <template #default="{ row }">
-            <el-tag
-              size="small"
-              :type="row.bizType === FINISHED_BIZ_TYPE.SALE_OUTBOUND
-                ? 'danger'
-                : tagTypeOf(FINISHED_BIZ_TYPE_OPTIONS, row.bizType)"
-            >
-              {{ labelOf(FINISHED_BIZ_TYPE_OPTIONS, row.bizType) }}
+        <el-table-column v-if="!hiddenColumns.has('bizType')" :label="columnLabels.bizType" width="82" align="center">
+          <template #default="{ row: { doc } }">
+            <el-tag size="small" :type="doc.bizType === FINISHED_BIZ_TYPE.SALE_OUTBOUND ? 'danger' : tagTypeOf(FINISHED_BIZ_TYPE_OPTIONS, doc.bizType)">
+              {{ labelOf(FINISHED_BIZ_TYPE_OPTIONS, doc.bizType) }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="方向" width="70" align="center">
-          <template #default="{ row }">
-            <el-tag
-              size="small"
-              :type="row.direction === STOCK_DIRECTION_VALUE.IN ? 'success' : 'danger'"
-            >
-              {{ row.direction === STOCK_DIRECTION_VALUE.IN ? '入库' : '出库' }}
+        <el-table-column v-if="!hiddenColumns.has('docNo')" :label="columnLabels.docNo" width="128" show-overflow-tooltip>
+          <template #default="{ row: { doc } }">
+            {{ doc.docNo }}<audit-info mode="inline" :row="doc" />
+          </template>
+        </el-table-column>
+        <el-table-column v-if="!hiddenColumns.has('productionNo')" :label="columnLabels.productionNo" min-width="94" show-overflow-tooltip>
+          <template #default="{ row: { item } }">{{ item?.productionNo || '—' }}</template>
+        </el-table-column>
+        <el-table-column v-if="!hiddenColumns.has('productName')" :label="columnLabels.productName" min-width="126" class-name="col-left" show-overflow-tooltip>
+          <template #default="{ row: { item } }">{{ item?.productName || '—' }}</template>
+        </el-table-column>
+        <el-table-column v-if="!hiddenColumns.has('groupType')" :label="columnLabels.groupType" width="64" show-overflow-tooltip>
+          <template #default="{ row: { item } }">{{ groupTypeText(item) }}</template>
+        </el-table-column>
+        <el-table-column v-if="!hiddenColumns.has('dimension')" :label="columnLabels.dimension" width="64" show-overflow-tooltip>
+          <template #default="{ row: { item } }">{{ item?.dimensionText || '—' }}</template>
+        </el-table-column>
+        <el-table-column v-if="!hiddenColumns.has('surfaceType')" :label="columnLabels.surfaceType" min-width="74" show-overflow-tooltip>
+          <template #default="{ row: { item } }">{{ surfaceLabel(item?.surfaceType) }}</template>
+        </el-table-column>
+        <el-table-column v-if="!hiddenColumns.has('side')" :label="columnLabels.side" width="44">
+          <template #default="{ row: { item } }">{{ item ? sideLabel(item.side) || '—' : '—' }}</template>
+        </el-table-column>
+        <el-table-column v-if="!hiddenColumns.has('unit')" :label="columnLabels.unit" width="44">
+          <template #default="{ row: { item } }">{{ item ? '支' : '—' }}</template>
+        </el-table-column>
+        <el-table-column v-if="!hiddenColumns.has('quantity')" :label="columnLabels.quantity" width="68" show-overflow-tooltip>
+          <template #default="{ row: { item } }">{{ item?.quantity ?? '—' }}</template>
+        </el-table-column>
+        <el-table-column v-if="!hiddenColumns.has('direction')" :label="columnLabels.direction" width="54" align="center">
+          <template #default="{ row: { doc } }">
+            <el-tag size="small" :type="doc.direction === STOCK_DIRECTION_VALUE.IN ? 'success' : 'danger'">
+              {{ doc.direction === STOCK_DIRECTION_VALUE.IN ? '入库' : '出库' }}
             </el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="单据日期" width="105" align="center">
-          <template #default="{ row }">{{ dateText(row.docDate) }}</template>
+        <el-table-column v-if="!hiddenColumns.has('itemNo')" :label="columnLabels.itemNo" min-width="76" show-overflow-tooltip>
+          <template #default="{ row: { item } }">{{ sanitizeItemCode(item?.itemNo) || '—' }}</template>
         </el-table-column>
-        <el-table-column label="明细" width="60" align="center">
-          <template #default="{ row }">{{ row.itemCount ?? 0 }}</template>
+        <el-table-column v-if="!hiddenColumns.has('customer')" :label="customerColumnLabel" min-width="88" class-name="col-left" show-overflow-tooltip>
+          <template #default="{ row: { item } }">{{ item ? displayCustomer(item) || '—' : '—' }}</template>
         </el-table-column>
-        <el-table-column label="数量(支)" width="90" align="center">
-          <template #default="{ row }">{{ row.totalQty ?? 0 }}</template>
+        <el-table-column v-if="!hiddenColumns.has('status')" :label="columnLabels.status" width="66" align="center">
+          <template #default="{ row: { doc } }">
+            <el-tag size="small" :type="tagTypeOf(FINISHED_DOC_STATUS, doc.status)">
+              {{ labelOf(FINISHED_DOC_STATUS, doc.status) }}
+            </el-tag>
+          </template>
         </el-table-column>
-        <!-- 展示名 2026-08-13 由「班组/机台」改为「车间」（机台号停用录入）；
-             workTeam 现存字典值，历史自由文本班组名回落原样显示 -->
-        <el-table-column label="车间" width="70" align="center">
-          <template #default="{ row }">{{ workshopLabel(row.workTeam) }}</template>
+        <el-table-column v-if="!hiddenColumns.has('workTeam')" :label="columnLabels.workTeam" min-width="64" show-overflow-tooltip>
+          <template #default="{ row: { doc } }">{{ workshopLabel(doc.workTeam) }}</template>
         </el-table-column>
-        <el-table-column label="制单人" prop="creatorName" width="75" align="center">
-          <template #default="{ row }">
-            <color-tag v-if="row.creatorName" :seed="row.creatorName">{{ row.creatorName }}</color-tag>
+        <el-table-column v-if="!hiddenColumns.has('creator')" :label="columnLabels.creator" width="68" align="center" show-overflow-tooltip>
+          <template #default="{ row: { doc } }">
+            <color-tag v-if="doc.creatorName" :seed="doc.creatorName">{{ doc.creatorName }}</color-tag>
             <span v-else>—</span>
           </template>
         </el-table-column>
-        <el-table-column label="状态" width="75" align="center">
-          <template #default="{ row }">
-            <el-tag size="small" :type="tagTypeOf(FINISHED_DOC_STATUS, row.status)">
-              {{ labelOf(FINISHED_DOC_STATUS, row.status) }}
-            </el-tag>
-          </template>
+        <el-table-column v-if="!hiddenColumns.has('itemCount')" :label="columnLabels.itemCount" width="82">
+          <template #default="{ row: { doc } }">{{ doc.itemCount ?? 0 }}</template>
         </el-table-column>
-        <el-table-column label="备注" min-width="140" show-overflow-tooltip>
-          <template #default="{ row }">{{ row.remark || '—' }}</template>
+        <el-table-column v-if="!hiddenColumns.has('totalQty')" :label="columnLabels.totalQty" width="90" show-overflow-tooltip>
+          <template #default="{ row: { doc } }">{{ doc.totalQty ?? 0 }}</template>
         </el-table-column>
-        <el-table-column label="操作" width="170" fixed="right">
-          <template #default="{ row }">
+        <el-table-column v-if="!hiddenColumns.has('itemRemark')" :label="columnLabels.itemRemark" min-width="116" class-name="col-left" show-overflow-tooltip>
+          <template #default="{ row: { item } }">{{ item?.remark || '—' }}</template>
+        </el-table-column>
+        <el-table-column v-if="!hiddenColumns.has('docRemark')" :label="columnLabels.docRemark" min-width="116" class-name="col-left" show-overflow-tooltip>
+          <template #default="{ row: { doc } }">{{ doc.remark || '—' }}</template>
+        </el-table-column>
+        <el-table-column label="单据操作" width="164" fixed="right">
+          <template #default="{ row: { doc: row } }">
             <app-actions>
               <!-- 草稿的编辑 / 确认 / 作废只许制单人与出入库主管角色（服务端另有硬校验） -->
               <el-button
@@ -227,7 +230,7 @@
               <el-button
                 v-if="row.status === FINISHED_DOC_STATUS_VALUE.DRAFT"
                 size="small" v-permission.disable="'finished-stock:confirm'" link type="success" :icon="CircleCheck"
-                :disabled="blocked || actingId !== null || row.canModify === false" :title="row.canModify === false ? NOT_OWNER_TIP : undefined"
+                :disabled="actingId !== null || row.canModify === false" :title="row.canModify === false ? NOT_OWNER_TIP : undefined"
                 :loading="actingId === row.id" @click="onConfirm(row)"
               >确认</el-button>
               <el-button
@@ -239,7 +242,7 @@
               <el-button
                 v-if="canReverse(row)"
                 size="small" v-permission.disable="'finished-stock:reverse'" link type="warning" :icon="RefreshLeft"
-                :disabled="blocked || actingId !== null"
+                :disabled="actingId !== null"
                 :loading="actingId === row.id" @click="onReverse(row)"
               >红字冲销</el-button>
               <!-- 送货单：只有销售出库单才是对客户的发货动作（入库/期初/红字都不是），
@@ -265,23 +268,60 @@
       </app-table>
       <app-pagination class="pager" :total="total" v-model:page="query.page" v-model:size="query.pageSize" @change="loadFromTop" />
     </el-card>
+    <el-dialog
+      v-model="columnSettingsOpen" title="显示列设置" class="finished-column-settings-dialog"
+      width="min(560px, 94vw)" align-center destroy-on-close append-to-body
+      :close-on-press-escape="!columnSettingsSaving" :show-close="!columnSettingsSaving"
+    >
+      <template #header="{ titleId, titleClass }">
+        <div class="column-settings-heading">
+          <el-icon class="column-settings-icon" aria-hidden="true"><SetUp /></el-icon>
+          <h2 :id="titleId" :class="titleClass">显示列设置</h2>
+        </div>
+      </template>
+      <el-transfer
+        v-model="draftVisibleColumns" v-loading="columnSettingsSaving" class="finished-column-transfer" :data="columnOptions"
+        :titles="['隐藏列', '显示列']" :button-texts="['移除', '添加']"
+        :format="{ noChecked: '${total} 列', hasChecked: '${checked}/${total} 列' }"
+        target-order="original" filterable filter-placeholder="搜索字段"
+      />
+      <p class="column-settings-hint">
+        <el-icon aria-hidden="true"><InfoFilled /></el-icon>
+        <span>设置随账号同步，Excel 导出字段不受此处设置控制。</span>
+      </p>
+      <template #footer>
+        <div class="column-settings-actions">
+          <el-button size="small" link type="primary" :icon="RefreshLeft" :disabled="columnSettingsSaving" @click="draftVisibleColumns = [...defaultVisibleColumns]">恢复默认</el-button>
+          <div class="column-settings-submit">
+            <el-button size="small" :disabled="columnSettingsSaving" @click="columnSettingsOpen = false">取消</el-button>
+            <el-button size="small" type="primary" :icon="Check" :loading="columnSettingsSaving" @click="saveColumnSettings">保存</el-button>
+          </div>
+        </div>
+      </template>
+    </el-dialog>
+    <FinishedDocConfirmDialog
+      v-if="docToConfirm" :doc="docToConfirm" @confirmed="onConfirmed" @closed="closeConfirmation"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { onActivated, reactive, ref } from 'vue';
+import { computed, onActivated, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { Search, Edit, Delete, CircleCheck, RefreshLeft, Download, Upload, Printer, Document, ArrowDown } from '@element-plus/icons-vue';
+import { Search, Edit, Delete, CircleCheck, RefreshLeft, Download, Upload, Printer, Document, ArrowDown, QuestionFilled, SetUp, InfoFilled, Check } from '@element-plus/icons-vue';
 import {
   getFinishedDocList,
+  getFinishedDocLines,
+  getFinishedStockColumnPreferences,
+  saveFinishedStockColumnPreferences,
   downloadFinishedDocExport,
-  confirmFinishedDoc,
-  previewFinishedConfirmation,
   cancelFinishedDoc,
   reverseFinishedDoc,
   previewFinishedReversal,
   type FinishedDocRow,
+  type FinishedDocLine,
+  type FinishedItemRow,
   type FinishedDocExportMode,
   type FinishSyncResult,
 } from '@/api/finished-stock';
@@ -302,21 +342,111 @@ import AppTable from '@/components/AppTable.vue';
 import AppPagination from '@/components/AppPagination.vue';
 import AppActions from '@/components/AppActions.vue';
 import ColorTag from '@/components/ColorTag.vue';
+import FilterMoreToggle from '@/components/FilterMoreToggle.vue';
+import {
+  FINISHED_STOCK_COLUMN_KEYS as columnKeys,
+  FINISHED_STOCK_COLUMN_LABELS as columnLabels,
+  sanitizeItemCode,
+  type FinishedStockColumnKey,
+} from '@hb-oms/shared';
+import { useCustomerDisplay } from '@/composables/useCustomerDisplay';
 import { useDefaultDateRange } from '@/composables/useDefaultDateRange';
 import { loadDict } from '@/composables/useDict';
 import { useDebouncedSearch } from '@/composables/useDebouncedSearch';
 import { useResponsive } from '@/composables/useResponsive';
 import { useTableViewport } from '@/composables/useTableViewport';
 import { useExcelExport } from '@/composables/useExcelExport';
-import { businessToday, formatBusinessDate, formatDateTime } from '@/utils/date';
+import { businessToday, formatBusinessDate } from '@/utils/date';
 import { newCreateRequestId } from '@/utils/idempotency';
+import { useUserStore } from '@/stores/user';
+import FinishedDocConfirmDialog from './FinishedDocConfirmDialog.vue';
 import { useFinishedStockFreeze } from './useFinishedStockFreeze';
 
-const { blocked, notice, check } = useFinishedStockFreeze();
-const { isMobile } = useResponsive();
+const { notice, ensureWritable } = useFinishedStockFreeze();
+const { isMobile, isDesktop } = useResponsive();
+const { customerNameHidden, displayCustomer } = useCustomerDisplay();
+const STOCK_OPERATION_TIP = '入库受装配闸门约束：可入库量 = 已完成装配 − 已入库；已确认单据只能红字冲销，不能修改。';
 
-function groupTypeText(row: { groupTypes: string[]; railSection: string | null }): string {
-  return productGroupTypeLabel(row.groupTypes, row.railSection) || '—';
+const defaultHiddenColumns: FinishedStockColumnKey[] = ['docNo', 'itemCount'];
+const defaultVisibleColumns = columnKeys.filter((key) => !defaultHiddenColumns.includes(key));
+const customerColumnLabel = computed(() => customerNameHidden.value ? '客户代码' : columnLabels.customer);
+const columnOptions = computed(() => columnKeys.map((key) => ({
+  key,
+  label: key === 'customer' ? customerColumnLabel.value : columnLabels[key],
+})));
+
+const columnPreferenceKey = `hb_oms_finished_stock_hidden_columns_${useUserStore().userInfo?.id}`;
+const columnSettingsOpen = ref(false);
+const columnSettingsLoading = ref(false);
+const columnSettingsSaving = ref(false);
+const hiddenColumns = ref(new Set(defaultHiddenColumns));
+const draftVisibleColumns = ref<FinishedStockColumnKey[]>([]);
+
+function readLegacyHiddenColumns() {
+  try {
+    const saved: unknown = JSON.parse(localStorage.getItem(columnPreferenceKey) ?? 'null');
+    if (Array.isArray(saved)) {
+      const hidden = columnKeys.filter((key) => saved.includes(key));
+      if (!saved.length || hidden.length) return hidden;
+    }
+  } catch {
+    // 旧设置无法读取时，只使用账号设置或页面默认列。
+  }
+  return null;
+}
+
+async function refreshColumnSettings() {
+  if (columnSettingsLoading.value || columnSettingsSaving.value) return false;
+  columnSettingsLoading.value = true;
+  try {
+    let { hiddenColumns: saved } = await getFinishedStockColumnPreferences();
+    if (saved === null) {
+      const legacy = readLegacyHiddenColumns();
+      if (legacy !== null) {
+        const migrated = await saveFinishedStockColumnPreferences(legacy, true);
+        saved = migrated.hiddenColumns;
+      }
+    }
+    hiddenColumns.value = new Set(saved ?? defaultHiddenColumns);
+    return true;
+  } catch {
+    // 请求层提示错误，保留当前展示。
+    return false;
+  } finally {
+    columnSettingsLoading.value = false;
+  }
+}
+
+async function openColumnSettings() {
+  if (!await refreshColumnSettings()) return;
+  draftVisibleColumns.value = columnKeys.filter((key) => !hiddenColumns.value.has(key));
+  columnSettingsOpen.value = true;
+}
+
+async function saveColumnSettings() {
+  if (columnSettingsSaving.value) return;
+  columnSettingsSaving.value = true;
+  const visible = new Set(draftVisibleColumns.value);
+  const hidden = columnKeys.filter((key) => !visible.has(key));
+  try {
+    const result = await saveFinishedStockColumnPreferences(hidden);
+    hiddenColumns.value = new Set(result.hiddenColumns ?? defaultHiddenColumns);
+    columnSettingsOpen.value = false;
+  } catch {
+    // 请求层提示错误，保留弹窗和本次选择以便重试。
+  } finally {
+    columnSettingsSaving.value = false;
+  }
+}
+
+const queryExpansion = ref<boolean>();
+const showQueryFilters = computed({
+  get: () => queryExpansion.value ?? isDesktop.value,
+  set: (expanded: boolean) => { queryExpansion.value = expanded; },
+});
+
+function groupTypeText(item: FinishedItemRow | null): string {
+  return item ? productGroupTypeLabel(item.groupTypes, item.railSection) || '—' : '—';
 }
 
 /** 车间字典（assembly_workshop）；历史 workTeam 是自由文本班组名，查不到就回落原值 */
@@ -332,14 +462,14 @@ function workshopLabel(v: string | null): string {
 }
 
 /**
- * 表面处理字典（surface_type）：展开行要出中文，`electrophoresis` 这类英文码等于没显示。
+ * 表面处理字典（surface_type）：明细行显示中文，`electrophoresis` 这类英文码等于没显示。
  * 取不到标签时回原值——字典项被停用后至少还认得出原始码（同导出侧口径）。
  */
 const surfaceDict = ref<Array<{ label: string; value: string }>>([]);
 loadDict('surface_type').then((rows: any[]) => {
   surfaceDict.value = rows.map((r) => ({ label: r.dictLabel, value: r.dictValue }));
 });
-function surfaceLabel(v: string | null): string {
+function surfaceLabel(v: string | null | undefined): string {
   if (!v) return '—';
   return surfaceDict.value.find((o) => o.value === v)?.label ?? v;
 }
@@ -348,9 +478,11 @@ const { defaultRecentDateRange } = useDefaultDateRange();
 
 const router = useRouter();
 const loading = ref(false);
-const list = ref<FinishedDocRow[]>([]);
+const list = ref<FinishedDocLine[]>([]);
 const total = ref(0);
+const appliedFilterCount = ref(0);
 const actingId = ref<number | null>(null);
+const docToConfirm = ref<FinishedDocRow | null>(null);
 let listRequest = 0;
 const reverseRequestIds = new Map<number, string>();
 const query = reactive({
@@ -384,16 +516,21 @@ const queryFilters = () => ({
 
 async function load() {
   const requestId = ++listRequest;
+  const filters = queryFilters();
   loading.value = true;
   try {
-    const res = await getFinishedDocList({
-      ...queryFilters(),
+    const res = await getFinishedDocLines({
+      ...filters,
       page: query.page,
       pageSize: query.pageSize,
     });
     if (requestId !== listRequest) return;
     list.value = res.list;
     total.value = res.total;
+    // 按列表当前结果计数，日期起止合为一个筛选条件。
+    const { dateFrom, dateTo, ...fields } = filters;
+    appliedFilterCount.value = Object.values(fields).filter((value) => value !== undefined && String(value).trim()).length
+      + Number(Boolean(dateFrom || dateTo));
   } finally {
     if (requestId === listRequest) loading.value = false;
   }
@@ -443,8 +580,10 @@ function resetFilters() {
   dateRange.value = defaultRecentDateRange();
   runKeywordSearch();
 }
-load();
-onActivated(load);
+onActivated(() => {
+  void load();
+  void refreshColumnSettings();
+});
 
 function openCreate(bizType: string) {
   router.push({ name: 'FinishedStockForm', query: { bizType } });
@@ -480,41 +619,21 @@ async function onConfirm(row: FinishedDocRow) {
   if (actingId.value !== null) return;
   actingId.value = row.id;
   try {
-    if (!await check()) return;
-    let occurredAt: string;
-    try {
-      const time = formatDateTime(new Date()).slice(11);
-      const answer = await ElMessageBox.prompt(
-        '请输入实物收发的北京时间，精确到秒。',
-        `确认单据「${row.docNo}」`,
-        {
-          inputValue: `${row.docDate} ${row.docDate === businessToday() ? time : ''}`,
-          inputPattern: /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/,
-          inputErrorMessage: '时间格式为 YYYY-MM-DD HH:mm:ss',
-          confirmButtonText: '下一步',
-        },
-      );
-      occurredAt = answer.value;
-    } catch { return; }
-    const payload = { occurredAt, requestId: newCreateRequestId() };
-    const late = await previewFinishedConfirmation(row.id, payload);
-    const bizLabel = labelOf(FINISHED_BIZ_TYPE_OPTIONS, row.bizType);
-    try {
-      await ElMessageBox.confirm(
-        late.rows.length
-          ? late.rows.map((item) => `${item.docNo} 第 ${item.lineId} 行，盘点净更正 ${item.delta} 支`).join('\n')
-          : `确认按 ${occurredAt} 登记这笔${bizLabel}？`,
-        late.rows.length ? '确认补单与盘点更正' : `确认${bizLabel}`,
-        { type: 'warning', customClass: 'stocktake-late-confirm' },
-      );
-    } catch { return; }
-    const res = await confirmFinishedDoc(row.id, { ...payload, lateVersion: late.version });
-    ElMessage.success('已确认');
-    notifyOrderSync(res);
-    load();
+    if (await ensureWritable()) docToConfirm.value = row;
   } finally {
-    actingId.value = null;
+    if (!docToConfirm.value) actingId.value = null;
   }
+}
+
+function closeConfirmation() {
+  docToConfirm.value = null;
+  actingId.value = null;
+}
+
+function onConfirmed(result: FinishSyncResult) {
+  ElMessage.success('已确认');
+  notifyOrderSync(result);
+  void load();
 }
 
 /**
@@ -549,7 +668,7 @@ async function onReverse(row: FinishedDocRow) {
   if (actingId.value !== null) return;
   actingId.value = row.id;
   try {
-    if (!await check()) return;
+    if (!await ensureWritable()) return;
     const { value } = await ElMessageBox.prompt(
       `将为「${row.docNo}」生成方向相反的红字冲销单并立即生效，原单保持不变。请填写冲销原因。`,
       '红字冲销',
@@ -583,14 +702,8 @@ function dateText(v: string | null): string {
   return formatBusinessDate(v) || '—';
 }
 
-/**
- * 单据头的生产单号：由明细快照去重并列。
- * 单头本身不存生产单号（一张单可以跨多张订单，存单头就得二选一），
- * 明细里每行都带订单侧快照，去重后并列即可；不挂订单的纯属性期初行没有此号，跳过。
- */
-function productionNos(row: FinishedDocRow): string {
-  const vs = [...new Set((row.items ?? []).map((it) => it.productionNo).filter(Boolean))];
-  return vs.length ? vs.join('/') : '—';
+function lineKey({ doc, item }: FinishedDocLine): string {
+  return item ? `item-${item.id}` : `doc-${doc.id}`;
 }
 </script>
 
@@ -599,51 +712,76 @@ export default { name: 'FinishedStockList' };
 </script>
 
 <style scoped lang="scss">
-.finished-stock-filter-card :deep(.el-card__body) {
-  container: finished-stock-filters / inline-size;
+.finished-stock-filter-card :deep(.el-card__body) { padding-block: var(--hb-space-sm); }
+.query-toggle { margin: 0; }
+
+.finished-stock-query,
+.query-fields,
+.query-tail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--hb-space-sm) var(--hb-space-md);
 }
 
 .finished-stock-query {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: var(--hb-space-sm) var(--hb-space-md);
+  margin-block: var(--hb-space-sm) var(--hb-space-xs);
 
-  :deep(.el-form-item) { min-width: 0; margin: 0; flex-direction: column; align-items: stretch; }
+  :deep(.el-form-item) {
+    flex: 1 1 var(--query-basis);
+    max-width: var(--query-max);
+    min-width: 0;
+    margin: 0;
+    flex-direction: column;
+    align-items: stretch;
+  }
+
   :deep(.el-form-item__label) { height: auto; margin-bottom: 4px; padding: 0; line-height: 1.25; }
   :deep(.el-form-item__content) { width: 100%; }
   :deep(.el-input-number) { width: 100%; }
   :deep(.el-range-editor) { flex: 1; min-width: 0; }
 }
 
-.query-date, .query-keyword, .query-actions { grid-column: 1 / -1; }
+.query-fields {
+  flex: 1 1 600px;
+  min-width: 0;
+  max-width: 720px;
+}
+
+.query-tail {
+  flex: 1 1 498px;
+  min-width: 0;
+  max-width: 620px;
+}
+
+.query-production-no { --query-basis: 98px; --query-max: 128px; }
+.query-product-name { --query-basis: 120px; --query-max: 168px; }
+.query-group-type { --query-basis: 78px; --query-max: 100px; }
+.query-dimension { --query-basis: 90px; --query-max: 106px; }
+.query-biz-type { --query-basis: 85px; --query-max: 108px; }
+.query-status { --query-basis: 69px; --query-max: 88px; }
+.query-date { --query-basis: 200px; --query-max: 240px; }
+.query-keyword { --query-basis: 148px; --query-max: 208px; }
+
 .query-actions {
   display: flex;
-  align-self: end;
-  justify-content: flex-end;
+  flex: none;
   gap: var(--hb-space-sm);
+  margin-inline-start: auto;
 
   :deep(.el-button) { height: var(--el-component-size-small); margin: 0; }
 }
 
-@container finished-stock-filters (min-width: 640px) {
-  .finished-stock-query { grid-template-columns: repeat(3, minmax(0, 1fr)); }
-  .query-date, .query-keyword, .query-actions { grid-column: auto; }
-}
-
-@container finished-stock-filters (min-width: 900px) {
-  .finished-stock-query { grid-template-columns: repeat(12, minmax(0, 1fr)); }
-  .finished-stock-query > * { grid-column: span 2; }
-  .finished-stock-query > :is(.query-production-no, .query-dimension, .query-date, .query-keyword) { grid-column: span 3; }
-  .finished-stock-query > .query-product-name { grid-column: span 4; }
-}
-
-@container finished-stock-filters (min-width: 1180px) {
-  .finished-stock-query {
-    grid-template-columns:
-      minmax(96px, 1fr) minmax(118px, 1.35fr) minmax(80px, .75fr) minmax(90px, .8fr)
-      minmax(92px, .8fr) minmax(75px, .65fr) minmax(210px, 1.6fr) minmax(156px, 1.5fr) auto;
+@media (max-width: 480px) {
+  .query-fields,
+  .query-tail {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
   }
-  .finished-stock-query > .el-form-item, .finished-stock-query > .query-actions { grid-column: auto; }
+
+  .query-tail { grid-template-columns: minmax(0, 1fr) auto; }
+  .query-date { grid-column: 1 / -1; }
+  .finished-stock-query :deep(.el-form-item) { max-width: none; }
 }
 
 // 手机单月面板的默认宽度为 322px，给更窄的屏幕留出弹层边距。
@@ -669,8 +807,126 @@ export default { name: 'FinishedStockList' };
 .freeze-notice { --el-alert-title-font-size: 12px; margin-bottom: var(--hb-space-md); }
 .toolbar {
   display: flex; align-items: center; gap: 8px; margin-bottom: 12px; flex-wrap: wrap;
-  .tip { margin-left: auto; font-size: 12px; color: var(--el-text-color-secondary); }
-  .tip b { color: var(--el-text-color-primary); }
+}
+.toolbar-settings {
+  display: flex; align-items: center; gap: var(--hb-space-xs); margin-inline-start: auto;
+  :deep(.el-button + .el-button) { margin-inline-start: 0; }
+}
+.finished-stock-table :deep(th.el-table__cell .cell) { padding-inline: 6px; }
+
+:global(.finished-column-settings-dialog) {
+  --el-dialog-border-radius: 12px;
+  --el-dialog-padding-primary: 0;
+  display: flex;
+  flex-direction: column;
+  max-height: calc(100dvh - 2 * var(--hb-dialog-edge));
+  overflow: hidden;
+}
+
+:global(.finished-column-settings-dialog > .el-dialog__header) {
+  flex: none;
+  margin: 0;
+  padding: 14px 52px 12px 18px;
+  border-bottom: 1px solid var(--el-border-color-lighter);
+}
+
+:global(.finished-column-settings-dialog > .el-dialog__body) {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 14px 18px;
+}
+
+:global(.finished-column-settings-dialog > .el-dialog__footer) {
+  flex: none;
+  padding: 10px 18px;
+  border-top: 1px solid var(--el-border-color-lighter);
+  background: var(--el-fill-color-extra-light);
+}
+
+.column-settings-heading {
+  display: flex;
+  align-items: center;
+  gap: var(--hb-space-sm);
+  padding-inline-end: 24px;
+
+  h2 { font-size: var(--hb-font-size-medium); font-weight: 650; line-height: 1.4; }
+}
+.column-settings-icon {
+  flex: none;
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background: var(--el-color-primary-light-9);
+  color: var(--el-color-primary-dark-2);
+  font-size: 18px;
+}
+.finished-column-transfer {
+  --el-transfer-panel-width: auto;
+  --el-transfer-panel-body-height: clamp(168px, 34dvh, 234px);
+  --el-transfer-panel-header-height: 36px;
+  --el-transfer-panel-header-bg-color: var(--el-fill-color-extra-light);
+  --el-transfer-border-radius: 7px;
+  --el-transfer-filter-height: 28px;
+  --el-transfer-item-height: 27px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  gap: var(--hb-space-sm);
+  align-items: center;
+
+  :deep(.el-transfer-panel__header) { padding-inline-start: 10px; }
+  :deep(.el-transfer-panel__header .el-checkbox__label) { font-size: var(--hb-font-size-base); font-weight: 600; }
+  :deep(.el-transfer-panel__header-count) { margin-inline-end: 10px; font-weight: 400; font-variant-numeric: tabular-nums; }
+  :deep(.el-transfer-panel__filter) { padding: 7px 9px; }
+  :deep(.el-transfer-panel__list.is-filterable) { height: calc(100% - var(--el-transfer-filter-height) - 14px); }
+  :deep(.el-transfer-panel__item.el-checkbox) { margin-inline-end: 8px; padding-inline-start: 10px; }
+  :deep(.el-transfer-panel__item .el-checkbox__input) { top: 50%; transform: translateY(-50%); }
+
+  :deep(.el-transfer__buttons) { display: grid; gap: var(--hb-space-xs); padding: 0; }
+  :deep(.el-transfer__button) {
+    --el-button-text-color: var(--el-color-primary-dark-2);
+    --el-button-bg-color: var(--el-color-primary-light-9);
+    --el-button-border-color: var(--el-color-primary-light-7);
+    --el-button-hover-text-color: var(--el-color-primary-dark-2);
+    --el-button-hover-bg-color: var(--el-color-primary-light-8);
+    --el-button-hover-border-color: var(--el-color-primary-light-5);
+    --el-button-disabled-bg-color: var(--el-fill-color-light);
+    --el-button-disabled-border-color: var(--el-border-color-lighter);
+    --el-button-disabled-text-color: var(--el-text-color-secondary);
+    min-width: 62px;
+    height: var(--el-component-size-small);
+    margin: 0;
+    padding-inline: 8px;
+  }
+  :deep(.el-transfer__button span), :deep(.el-transfer__button .el-icon) { font-size: var(--hb-font-size-small); }
+}
+.column-settings-hint {
+  display: flex;
+  align-items: baseline;
+  gap: 5px;
+  margin-top: var(--hb-space-sm);
+  color: var(--el-text-color-regular);
+  font-size: var(--hb-font-size-small);
+  line-height: 1.5;
+
+  .el-icon { flex: none; }
+}
+.column-settings-actions {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--hb-space-sm);
+}
+.column-settings-submit { display: flex; flex-wrap: wrap; gap: var(--hb-space-sm); }
+.column-settings-submit :deep(.el-button + .el-button) { margin-inline-start: 0; }
+@media (max-width: 560px) {
+  .finished-column-transfer {
+    --el-transfer-panel-body-height: clamp(148px, 36dvh, 202px);
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+
+    :deep(.el-transfer-panel__header) { padding-inline-start: 8px; }
+    :deep(.el-transfer-panel__header-count) { margin-inline: 4px 7px; }
+    :deep(.el-transfer-panel__filter) { padding-inline: 6px; }
+    :deep(.el-transfer-panel__item.el-checkbox) { margin-inline-end: 4px; padding-inline-start: 8px; }
+    :deep(.el-transfer__buttons) { grid-area: 2 / 1 / auto / -1; display: flex; justify-content: center; }
+  }
 }
 .pager { margin-top: 12px; }
 .export-option__badge {

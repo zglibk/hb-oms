@@ -1,6 +1,7 @@
 import request from '@/utils/request';
 import { downloadFile, downloadXlsx } from '@/utils/download';
 import type { PageResult } from './customer';
+import type { FinishedStockColumnKey } from '@hb-oms/shared';
 
 /** 出入库明细行（锚定订单**产品行** + 边别） */
 export interface FinishedItemRow {
@@ -68,6 +69,11 @@ export interface FinishedDocRow {
   canModify?: boolean;
   /** 谁能改（提示文案，仅详情带出），如「创建人（张三）或计划经理」 */
   editors?: string;
+}
+
+export interface FinishedDocLine {
+  doc: FinishedDocRow;
+  item: FinishedItemRow | null;
 }
 
 /** 库存余额行（锚定订单**产品行** + 边别 + 批次；不挂订单的纯属性行锚点为 0） */
@@ -209,6 +215,19 @@ export interface ReversePayload {
 export const getFinishedDocList = (params: FinishedDocQuery) =>
   request.get<any, PageResult<FinishedDocRow>>('/api/finished-stock', { params });
 
+export const getFinishedDocLines = (params: FinishedDocQuery) =>
+  request.get<any, PageResult<FinishedDocLine>>('/api/finished-stock/lines', { params });
+
+interface FinishedStockColumnPreferences {
+  hiddenColumns: FinishedStockColumnKey[] | null;
+}
+
+export const getFinishedStockColumnPreferences = () =>
+  request.get<unknown, FinishedStockColumnPreferences>('/api/finished-stock/column-preferences');
+
+export const saveFinishedStockColumnPreferences = (hiddenColumns: FinishedStockColumnKey[], onlyIfUnset = false) =>
+  request.put<unknown, FinishedStockColumnPreferences>('/api/finished-stock/column-preferences', { hiddenColumns, onlyIfUnset });
+
 export const getFinishedShutdownStatus = () =>
   request.get<unknown, { frozen: boolean }>('/api/finished-stock/shutdown-status', { __silent: true } as any);
 
@@ -335,9 +354,9 @@ export interface LateMovementPreview {
 }
 
 export const previewFinishedConfirmation = (id: number, data: FinishedConfirmation) =>
-  request.post<unknown, LateMovementPreview>(`/api/finished-stock/${id}/confirm-preview`, data);
+  request.post<unknown, LateMovementPreview>(`/api/finished-stock/${id}/confirm-preview`, data, { __silent: true } as any);
 export const confirmFinishedDoc = (id: number, data: FinishedConfirmation) =>
-  request.post<any, FinishSyncResult>(`/api/finished-stock/${id}/confirm`, data);
+  request.post<unknown, FinishSyncResult>(`/api/finished-stock/${id}/confirm`, data, { __silent: true } as any);
 
 export const cancelFinishedDoc = (id: number) => request.post(`/api/finished-stock/${id}/cancel`);
 

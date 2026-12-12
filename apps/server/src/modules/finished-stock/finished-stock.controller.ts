@@ -4,6 +4,7 @@ import {
   Body,
   Controller,
   Get,
+  Header,
   Param,
   ParseIntPipe,
   Post,
@@ -26,8 +27,10 @@ import {
   CreateFinishedDocDto,
   QueryBalanceDto,
   QueryFinishedDocDto,
+  QueryFinishedLineDto,
   QueryStockGroupOptionDto,
   ReverseFinishedDocDto,
+  SaveFinishedStockColumnsDto,
   UpdateFinishedDocDto,
   PrintDocumentQueryDto,
   ImportFinishedBalanceDto,
@@ -61,6 +64,26 @@ export class FinishedStockController {
   @RequirePermissions('finished-stock')
   async list(@Query() query: QueryFinishedDocDto, @CurrentUser() user: CurrentUserPayload) {
     return this.service.findList(query, user);
+  }
+
+  @Get('lines')
+  @RequirePermissions('finished-stock')
+  async listLines(@Query() query: QueryFinishedLineDto, @CurrentUser() user: CurrentUserPayload) {
+    return this.service.findLines(query, user);
+  }
+
+  @Get('column-preferences')
+  @Header('Cache-Control', 'no-store')
+  @RequirePermissions('finished-stock')
+  getColumnPreferences(@CurrentUser('id') userId: number) {
+    return this.service.getColumnPreferences(userId);
+  }
+
+  @Put('column-preferences')
+  @RequirePermissions('finished-stock')
+  @OperationLog('成品出入库', '保存显示列设置')
+  saveColumnPreferences(@CurrentUser('id') userId: number, @Body() dto: SaveFinishedStockColumnsDto) {
+    return this.service.saveColumnPreferences(userId, dto);
   }
 
   @Get('shutdown-status')

@@ -1,6 +1,7 @@
 import {
   ArrayMaxSize,
   ArrayNotEmpty,
+  ArrayUnique,
   IsArray,
   IsBoolean,
   IsDateString,
@@ -17,7 +18,7 @@ import {
   ValidateNested,
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
-import { FINISHED_BIZ_TYPE, PRODUCT_GROUP_TYPE_OPTIONS } from '@hb-oms/shared';
+import { FINISHED_BIZ_TYPE, FINISHED_STOCK_COLUMN_KEYS, PRODUCT_GROUP_TYPE_OPTIONS, type FinishedStockColumnKey } from '@hb-oms/shared';
 import { toBoolean } from '../../../common/utils/transform.util';
 import { OmitType } from '@nestjs/mapped-types';
 
@@ -29,6 +30,19 @@ const CREATABLE_BIZ_TYPES = [
 ];
 
 const SIDE_VALUES = ['', 'left', 'right'];
+
+export class SaveFinishedStockColumnsDto {
+  @IsArray({ message: '隐藏列必须为数组' })
+  @ArrayMaxSize(FINISHED_STOCK_COLUMN_KEYS.length, { message: '隐藏列数量超出范围' })
+  @ArrayUnique({ message: '隐藏列不得重复' })
+  @IsIn(FINISHED_STOCK_COLUMN_KEYS, { each: true, message: '存在无效的列字段' })
+  hiddenColumns: FinishedStockColumnKey[];
+
+  @IsOptional()
+  @Transform(({ obj, key }) => obj[key])
+  @IsBoolean({ message: '初始化标志必须为布尔值' })
+  onlyIfUnset?: boolean;
+}
 
 /**
  * 出入库明细行（设计文档 §4.5）。
@@ -204,6 +218,11 @@ export class QueryFinishedDocDto {
 
   /** Excel 导出布局：combined 合并一张表 / split 按实际出入方向分表 */
   @IsOptional() @IsIn(['combined', 'split']) exportMode?: 'combined' | 'split';
+}
+
+export class QueryFinishedLineDto extends QueryFinishedDocDto {
+  @IsOptional() @Type(() => Number) @IsInt() @Min(1) @Max(100)
+  declare pageSize?: number;
 }
 
 /** 成品库存查询：按余额行，可按产品行/属性筛选 */

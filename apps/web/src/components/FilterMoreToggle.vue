@@ -12,13 +12,13 @@
 <script setup lang="ts">
 import { ArrowDown } from '@element-plus/icons-vue';
 
-defineProps<{ count?: number }>();
+withDefaults(defineProps<{ count?: number; label?: string; expandedLabel?: string }>(), { label: '更多' });
 const open = defineModel<boolean>({ default: false });
 </script>
 
 <template>
   <el-button size="small" link type="primary" class="filter-more-toggle" :aria-expanded="open" @click="open = !open">
-    更多<template v-if="!open && count">（{{ count }}）</template>
+    {{ open ? expandedLabel ?? label : label }}<template v-if="!open && count">（{{ count }}）</template>
     <el-icon class="filter-more-toggle__icon" :class="{ 'is-open': open }"><ArrowDown /></el-icon>
   </el-button>
 </template>
