@@ -5,7 +5,7 @@
         <div class="report-header">
           <div>
             <h1>试单清理冲突明细</h1>
-            <p v-if="query">订单创建日期 {{ query.dateFrom }} 至 {{ query.dateTo }}（北京时间）</p>
+            <p v-if="query">{{ selectionLabel(query) }}</p>
           </div>
           <div v-if="total && !error" class="report-export">
             <el-select v-if="batchCount > 1" v-model="batch" aria-label="导出批次" :disabled="exporting">
@@ -52,9 +52,9 @@
 import { computed, ref, watch } from 'vue';
 import { useRoute } from 'vue-router';
 import {
-  BUSINESS_CLEANUP_MODE, EXPORT_ROW_LIMIT, type BusinessCleanupConflictRow,
+  BUSINESS_CLEANUP_MODE, cleanupProductionNosLabel, EXPORT_ROW_LIMIT, type BusinessCleanupConflictRow, type BusinessCleanupMode,
 } from '@hb-oms/shared';
-import { downloadCleanupConflicts, getCleanupConflicts, type CleanupReportQuery } from '@/api/system';
+import { downloadCleanupConflicts, getCleanupConflicts, type CleanupReportQuery, type CleanupSelection } from '@/api/system';
 import { useCustomerDisplay } from '@/composables/useCustomerDisplay';
 import { useExcelExport } from '@/composables/useExcelExport';
 
@@ -65,12 +65,36 @@ const orderGroups = [
 ] as const;
 
 const query = computed<CleanupReportQuery | null>(() => {
-  const { dateFrom, dateTo, mode } = route.query;
-  const reportToken = route.hash.slice(1);
-  if (typeof dateFrom !== 'string' || typeof dateTo !== 'string' || !reportToken ||
-      (mode !== BUSINESS_CLEANUP_MODE.STRICT && mode !== BUSINESS_CLEANUP_MODE.SKIP_CONFLICTS)) return null;
-  return { dateFrom, dateTo, mode, reportToken };
+  const { dateFrom, dateTo, productionNo, mode } = route.query;
+  const fragment = route.hash.slice(1);
+  const separator = fragment.indexOf('~');
+  const reportToken = separator < 0 ? fragment : fragment.slice(0, separator);
+  const modes: string[] = Object.values(BUSINESS_CLEANUP_MODE);
+  if (!reportToken || typeof mode !== 'string' || !modes.includes(mode)) return null;
+  if (separator >= 0) {
+    try {
+      const encoded = fragment.slice(separator + 1).replace(/-/g, '+').replace(/_/g, '/');
+      const bytes = Uint8Array.from(atob(encoded), (char) => char.charCodeAt(0));
+      const values: unknown = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+      if (Array.isArray(values) && values.length && values.every((value) => typeof value === 'string' && value.trim())) {
+        return { productionNos: values, mode: mode as BusinessCleanupMode, reportToken };
+      }
+    } catch {
+      return null;
+    }
+    return null;
+  }
+  const selection: CleanupSelection | null = typeof productionNo === 'string' && productionNo.trim()
+    ? { productionNos: [productionNo] }
+    : typeof dateFrom === 'string' && typeof dateTo === 'string' ? { dateFrom, dateTo } : null;
+  return selection ? { ...selection, mode: mode as BusinessCleanupMode, reportToken } : null;
 });
+
+function selectionLabel(selection: CleanupSelection) {
+  return 'productionNos' in selection
+    ? cleanupProductionNosLabel(selection.productionNos)
+    : `订单创建日期 ${selection.dateFrom} 至 ${selection.dateTo}（北京时间）`;
+}
 
 const rows = ref<BusinessCleanupConflictRow[]>([]);
 const { customerNameHidden, displayCustomer } = useCustomerDisplay();

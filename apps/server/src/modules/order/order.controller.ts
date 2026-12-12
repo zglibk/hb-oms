@@ -5,6 +5,7 @@ import {
   Controller,
   Delete,
   Get,
+  Header,
   Param,
   ParseIntPipe,
   Post,
@@ -26,6 +27,9 @@ import { OperationLog } from '../../common/decorators/operation-log.decorator';
 import { SkipTransform } from '../../common/decorators/skip-transform.decorator';
 import { CurrentUser, CurrentUserPayload } from '../../common/decorators/current-user.decorator';
 import { extractClientIp } from '../../common/utils/operation-log.util';
+import { sendXlsx } from '../../common/utils/excel-response.util';
+import { BusinessCleanupService } from '../system-config/business-cleanup.service';
+import { ExportBusinessCleanupLedgerDto } from '../system-config/dto/business-cleanup.dto';
 
 /**
  * 读权限口径（§二）：列表/详情用菜单权限点 `order`，台账用 `ledger`。
@@ -38,6 +42,7 @@ export class OrderController {
     private readonly service: OrderService,
     private readonly ledgerService: OrderLedgerService,
     private readonly pdfService: PdfService,
+    private readonly businessCleanup: BusinessCleanupService,
   ) {}
 
   @Get()
@@ -96,6 +101,30 @@ export class OrderController {
       `attachment; filename="${encodeURIComponent('订单跟踪台账.xlsx')}"`,
     );
     res.send(buf);
+  }
+
+  /** 预检生产单号清理预览命中的全部订单，按台账口径统计产品行。 */
+  @Post('ledger/export/cleanup/count')
+  @Header('Cache-Control', 'no-store')
+  @RequirePermissions('config:cleanup', 'ledger:export')
+  async cleanupLedgerExportCount(@Body() dto: ExportBusinessCleanupLedgerDto, @CurrentUser() user: CurrentUserPayload) {
+    return this.businessCleanup.withLedgerExportScope(dto, user, async (scope) => {
+      const { total } = await this.ledgerService.findLedger({ page: 1, pageSize: 1 }, user, undefined, scope);
+      return { total };
+    });
+  }
+
+  /** 只读导出沿用台账主表和部件组明细；短效凭证随请求体发送。 */
+  @Post('ledger/export/cleanup')
+  @RequirePermissions('config:cleanup', 'ledger:export')
+  @SkipTransform()
+  async cleanupLedgerExport(
+    @Body() dto: ExportBusinessCleanupLedgerDto, @CurrentUser() user: CurrentUserPayload, @Res() res: Response,
+  ) {
+    res.setHeader('Cache-Control', 'no-store');
+    const buffer = await this.ledgerService.exportExcel({}, user, (read) =>
+      this.businessCleanup.withLedgerExportScope(dto, user, read));
+    sendXlsx(res, buffer, '试单清理-订单跟踪台账.xlsx');
   }
 
   /**

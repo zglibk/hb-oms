@@ -452,6 +452,8 @@ export interface CleanupDateRange {
   dateTo: string;
 }
 
+export type CleanupSelection = CleanupDateRange | { productionNos: string[] };
+
 export interface CleanupCounts {
   orders: number;
   products: number;
@@ -477,16 +479,19 @@ export interface CleanupPreview {
   pageSize: number;
   counts: CleanupCounts;
   matchedOrderCount: number;
+  unmatchedProductionNos: string[];
   deletableOrderCount: number;
   skippedOrderCount: number;
+  sharedFinishedDocCount: number;
   conflictCount: number;
   unbounded: boolean;
   previewToken: string | null;
   reportToken: string | null;
+  ledgerExportToken: string | null;
   expiresAt: number | null;
 }
 
-export const previewBusinessCleanup = (data: CleanupDateRange & {
+export const previewBusinessCleanup = (data: CleanupSelection & {
   page: number;
   pageSize: number;
   mode: BusinessCleanupMode;
@@ -498,14 +503,15 @@ export const previewBusinessCleanup = (data: CleanupDateRange & {
 export interface CleanupResult {
   counts: CleanupCounts;
   skippedOrderCount: number;
+  sharedFinishedDocCount: number;
   mode: BusinessCleanupMode;
 }
 
-export const cleanupBusinessData = (data: CleanupDateRange & {
+export const cleanupBusinessData = (data: CleanupSelection & {
   mode: BusinessCleanupMode; previewToken: string; confirm: string;
 }) => request.post<unknown, CleanupResult>('/api/system/config/cleanup', data, { __silent: true } as any);
 
-export type CleanupReportQuery = CleanupDateRange & { mode: BusinessCleanupMode; reportToken: string };
+export type CleanupReportQuery = CleanupSelection & { mode: BusinessCleanupMode; reportToken: string };
 
 export const getCleanupConflicts = (data: CleanupReportQuery & { page: number; pageSize: number }) =>
   request.post<unknown, {

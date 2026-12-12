@@ -192,7 +192,7 @@ export class SystemConfigController {
     }
   }
 
-  /** 预览订单创建日期范围内的试单与关联单据。 */
+  /** 按订单创建日期范围或精确生产单号预览试单与关联单据。 */
   @UseInterceptors(CustomerDisplayInterceptor)
   @Post('cleanup/preview')
   @Header('Cache-Control', 'no-store')
@@ -223,7 +223,7 @@ export class SystemConfigController {
     sendXlsx(res, buffer, filename);
   }
 
-  /** 清理前核对同一账号预览过的日期范围及受影响记录。 */
+  /** 清理前核对同一账号预览过的定位条件及受影响记录。 */
   @Post('cleanup')
   @RequirePermissions('config:cleanup')
   @OperationLog('系统管理', '清理业务测试数据', {
@@ -233,9 +233,11 @@ export class SystemConfigController {
       const value = response as Result | { data: Result } | undefined;
       const result = value && ('data' in value ? value.data : value);
       if (!result?.counts) return undefined;
-      const { counts, skippedOrderCount, mode } = result;
-      const label = mode === BUSINESS_CLEANUP_MODE.SKIP_CONFLICTS ? '跳过冲突订单链' : '严格清理';
-      return `${label}，删除 ${counts.orders} 张订单，保留 ${skippedOrderCount} 张冲突订单`;
+      const { counts, skippedOrderCount, sharedFinishedDocCount, mode } = result;
+      const label = mode === BUSINESS_CLEANUP_MODE.SKIP_CONFLICTS ? '跳过冲突订单链'
+        : mode === BUSINESS_CLEANUP_MODE.CASCADE_REFERENCES ? '级联清理试单引用' : '严格清理';
+      const shared = sharedFinishedDocCount ? `，从 ${sharedFinishedDocCount} 张共用成品单据移除试单明细` : '';
+      return `${label}，删除 ${counts.orders} 张订单，保留 ${skippedOrderCount} 张冲突订单${shared}`;
     },
   })
   cleanup(@Body() dto: ExecuteBusinessCleanupDto, @CurrentUser() user: CurrentUserPayload) {

@@ -1,22 +1,24 @@
 import { InventoryEventsService } from '../../common/services/inventory-events.service';
 import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
-import { BadRequestException, ConflictException, Injectable } from '@nestjs/common';
+import { BadRequestException, ConflictException, ForbiddenException, Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { DataSource, EntityManager } from 'typeorm';
 import {
-  BUSINESS_CLEANUP_MODE, BUSINESS_CLEANUP_ORDER_SCOPE, FINISHED_BIZ_TYPE, FINISHED_DOC_STATUS,
+  BUSINESS_CLEANUP_MODE, BUSINESS_CLEANUP_ORDER_SCOPE, BUSINESS_CLEANUP_PRODUCTION_NO_MAX_LENGTH,
+  cleanupProductionNosLabel, FINISHED_BIZ_TYPE, FINISHED_DOC_STATUS, isSystemAdministrator,
   type BusinessCleanupConflictOrder, type BusinessCleanupConflictRow, type BusinessCleanupMode,
 } from '@hb-oms/shared';
 import {
   assertBusinessDateNotFuture, assertNotBefore, shiftBusinessDate,
 } from '../../common/utils/date-range.util';
 import {
-  BusinessCleanupRangeDto, ExecuteBusinessCleanupDto, ExportBusinessCleanupReportDto,
+  BusinessCleanupRangeDto, ExecuteBusinessCleanupDto, ExportBusinessCleanupLedgerDto, ExportBusinessCleanupReportDto,
   PreviewBusinessCleanupDto, ReportBusinessCleanupDto,
 } from './dto/business-cleanup.dto';
 import { createWorkbook, EXPORT_ROW_LIMIT, styleSheet } from '../../common/utils/excel.util';
 import { CustomerDisplayService } from '../../common/services/customer-display.service';
 import { BusinessCleanupLinks } from './business-cleanup-links';
+import type { CurrentUserPayload } from '../../common/decorators/current-user.decorator';
 
 // 顺序用于事务内删除，红字与原单的明细先于单头删除。
 const CLEANUP_TABLES = {
@@ -46,16 +48,24 @@ type ItemRow = ProductReference & {
   doc_id: number; origin_item_id: number | null; side: string; batch_no: string;
 };
 type DateBounds = [string, string];
+type CleanupSelection =
+  | { kind: 'date'; dateFrom: string; dateTo: string; bounds: DateBounds }
+  | { kind: 'productionNos'; productionNos: string[] };
 type CleanupRows = Record<CleanupKind, Entry[]>;
 type ConflictSummary = Omit<BusinessCleanupConflictRow, 'retainedOrder' | 'outsideOrder'>;
 type CleanupFinding = { node: string; row: ConflictSummary };
-type CleanupTokenPurpose = 'execute' | 'report';
+type CleanupTokenPurpose = 'execute' | 'report' | 'ledger-export';
+export type BusinessCleanupLedgerScope = { orderIds: number[]; manager: EntityManager };
 type CleanupPlan = {
   orders: OrderRow[];
   deletable: OrderRow[];
   skipped: OrderRow[];
+  cascadeDeletable: OrderRow[];
+  cascadeSkipped: OrderRow[];
   rows: CleanupRows;
   deletionRows: CleanupRows;
+  cascadeRows: CleanupRows;
+  sharedFinishedDocCount: number;
   report: ConflictSummary[];
   conflictCount: number;
   unbounded: boolean;
@@ -68,6 +78,7 @@ const CLEANUP_KINDS = Object.keys(CLEANUP_TABLES) as CleanupKind[];
 const SQL_BATCH_SIZE = 500;
 const PREVIEW_TTL_MS = 10 * 60 * 1000;
 const STALE_PREVIEW = '清理范围内的数据已变化，请重新预览';
+const MIXED_DOCUMENT = '混合单据';
 const ORDER_FIELDS = `id, order_no AS orderNo, production_no AS productionNo, customer_id AS customerId, customer_name AS customerName,
   DATE_FORMAT(created_at, '%Y-%m-%d %H:%i:%s') AS createdAt`;
 const orderNode = (id: number) => `order:${id}`;
@@ -86,10 +97,15 @@ function paginate<T>(list: T[], page: number, pageSize: number) {
   return { list: list.slice(offset, offset + pageSize), total: list.length, page, pageSize };
 }
 
-function* sqlBatches(ids: Iterable<number>) {
-  let batch: number[] = [];
-  for (const id of ids) {
-    batch.push(id);
+/** 台账导出凭证绑定命中订单，台账取数沿用导出时的业务记录。 */
+function matchedOrdersDigest(orders: readonly OrderRow[]) {
+  return createHash('sha256').update(JSON.stringify(orders.map(({ id, productionNo }) => [id, productionNo]))).digest('hex');
+}
+
+function* sqlBatches<T>(values: Iterable<T>) {
+  let batch: T[] = [];
+  for (const value of values) {
+    batch.push(value);
     if (batch.length === SQL_BATCH_SIZE) {
       yield batch;
       batch = [];
@@ -108,21 +124,29 @@ export class BusinessCleanupService {
   ) {}
 
   async preview(dto: PreviewBusinessCleanupDto, userId: number) {
-    const range = this.dateBounds(dto);
+    const selection = this.selectionOf(dto);
+    const mode = modeOf(dto);
     const previous = dto.previewToken
       ? this.verifyToken(dto, userId, dto.previewToken, 'execute')
       : dto.reportToken ? this.verifyToken(dto, userId, dto.reportToken, 'report') : null;
     const plan = await this.dataSource.transaction('REPEATABLE READ', (manager) =>
-      this.loadPlan(manager, range),
+      this.loadPlan(manager, selection, mode),
     );
     if (previous) this.assertCurrent(plan, previous);
     const expiresAt = previous?.expiresAt ?? Date.now() + PREVIEW_TTL_MS;
-    const canExecute = this.canExecute(plan, modeOf(dto));
-    const skipConflicts = modeOf(dto) === BUSINESS_CLEANUP_MODE.SKIP_CONFLICTS;
-    const scope = skipConflicts && dto.orderScope !== BUSINESS_CLEANUP_ORDER_SCOPE.MATCHED
+    const canExecute = this.canExecute(plan, mode);
+    const partial = mode === BUSINESS_CLEANUP_MODE.SKIP_CONFLICTS ||
+      mode === BUSINESS_CLEANUP_MODE.CASCADE_REFERENCES;
+    const deletable = mode === BUSINESS_CLEANUP_MODE.CASCADE_REFERENCES ? plan.cascadeDeletable : plan.deletable;
+    const skipped = mode === BUSINESS_CLEANUP_MODE.CASCADE_REFERENCES ? plan.cascadeSkipped : plan.skipped;
+    const scope = partial && dto.orderScope !== BUSINESS_CLEANUP_ORDER_SCOPE.MATCHED
       ? dto.orderScope : BUSINESS_CLEANUP_ORDER_SCOPE.MATCHED;
-    const orders = scope === BUSINESS_CLEANUP_ORDER_SCOPE.MATCHED ? plan.orders : plan[scope];
+    const orders = scope === BUSINESS_CLEANUP_ORDER_SCOPE.MATCHED ? plan.orders
+      : scope === BUSINESS_CLEANUP_ORDER_SCOPE.DELETABLE ? deletable : skipped;
     const page = paginate(orders, dto.page, dto.pageSize);
+    const matchedProductionNos = new Set(plan.orders.map((row) => row.productionNo));
+    const ledgerExportToken = selection.kind === 'productionNos' && plan.orders.length
+      ? this.signToken(dto, userId, matchedOrdersDigest(plan.orders), expiresAt, 'ledger-export') : null;
     return {
       // 兼容现有预览字段，完整分页与汇总分别按订单清单和删除范围计算。
       orders: page.list.map((row) => ({
@@ -133,10 +157,14 @@ export class BusinessCleanupService {
         createdAt: row.createdAt,
       })),
       total: page.total, page: page.page, pageSize: page.pageSize,
-      counts: rowCounts(skipConflicts ? plan.deletionRows : plan.rows),
+      counts: rowCounts(this.rowsForMode(plan, mode)),
+      sharedFinishedDocCount: plan.sharedFinishedDocCount,
       matchedOrderCount: plan.orders.length,
-      deletableOrderCount: canExecute ? plan.deletable.length : 0,
-      skippedOrderCount: plan.skipped.length,
+      unmatchedProductionNos: selection.kind === 'productionNos'
+        ? selection.productionNos.filter((value) => !matchedProductionNos.has(value))
+        : [],
+      deletableOrderCount: canExecute ? deletable.length : 0,
+      skippedOrderCount: skipped.length,
       conflictCount: plan.conflictCount,
       ...(dto.mode === undefined ? {
         conflicts: plan.report.filter((row) => !row.orderNo)
@@ -145,8 +173,28 @@ export class BusinessCleanupService {
       unbounded: plan.unbounded,
       previewToken: canExecute ? this.signToken(dto, userId, plan.digest, expiresAt, 'execute') : null,
       reportToken: plan.conflictCount ? this.signToken(dto, userId, plan.digest, expiresAt, 'report') : null,
-      expiresAt: canExecute || plan.conflictCount ? expiresAt : null,
+      ledgerExportToken,
+      expiresAt: canExecute || plan.conflictCount || ledgerExportToken ? expiresAt : null,
     };
+  }
+
+  async withLedgerExportScope<T>(
+    dto: ExportBusinessCleanupLedgerDto, user: CurrentUserPayload,
+    read: (scope: BusinessCleanupLedgerScope) => Promise<T>,
+  ): Promise<T> {
+    if (!isSystemAdministrator(user.username, user.roleCodes)) {
+      throw new ForbiddenException('仅管理员和内置超级管理员可从清理预览导出台账');
+    }
+    const selection = this.selectionOf(dto);
+    if (selection.kind !== 'productionNos') throw new BadRequestException('请按生产单号预览后导出台账');
+    const token = this.verifyToken(dto, user.id, dto.ledgerExportToken, 'ledger-export');
+    return this.dataSource.transaction('REPEATABLE READ', async (manager) => {
+      const orders = await this.loadOrders(manager, selection);
+      if (matchedOrdersDigest(orders) !== token.digest) throw new ConflictException(STALE_PREVIEW);
+      this.assertNotExpired(token.expiresAt);
+      if (!orders.length) throw new BadRequestException('当前生产单号没有命中订单');
+      return read({ orderIds: orders.map(({ id }) => id), manager });
+    });
   }
 
   async report(dto: ReportBusinessCleanupDto, userId: number) {
@@ -173,7 +221,7 @@ export class BusinessCleanupService {
     const workbook = createWorkbook();
     const sheet = workbook.addWorksheet('冲突明细');
     const firstIndex = (dto.batch - 1) * EXPORT_ROW_LIMIT;
-    sheet.addRow(['订单创建日期', `${dto.dateFrom} 至 ${dto.dateTo}（北京时间）`]);
+    sheet.addRow(['清理定位', this.selectionLabel(this.selectionOf(dto))]);
     sheet.addRow(['清单范围', `第 ${firstIndex + 1}–${firstIndex + list.length} 条，共 ${page.total} 条`]);
     const headers = [
       '序号', '类型', '单据号', '关联原单',
@@ -197,14 +245,14 @@ export class BusinessCleanupService {
     const suffix = page.total > EXPORT_ROW_LIMIT ? `-第${dto.batch}批` : '';
     return {
       buffer: Buffer.from(await workbook.xlsx.writeBuffer()),
-      filename: `试单清理冲突明细-${dto.dateFrom}至${dto.dateTo}${suffix}.xlsx`,
+      filename: `试单清理冲突明细-${this.selectionFilename(this.selectionOf(dto))}${suffix}.xlsx`,
     };
   }
 
   private async readReportPlan(dto: ReportBusinessCleanupDto | ExportBusinessCleanupReportDto, userId: number) {
-    const range = this.dateBounds(dto);
+    const selection = this.selectionOf(dto);
     const token = this.verifyToken(dto, userId, dto.reportToken, 'report');
-    const plan = await this.dataSource.transaction('REPEATABLE READ', (manager) => this.loadPlan(manager, range));
+    const plan = await this.dataSource.transaction('REPEATABLE READ', (manager) => this.loadPlan(manager, selection, modeOf(dto)));
     this.assertCurrent(plan, token);
     if (!plan.report.length) throw new BadRequestException('没有可查看的冲突明细');
     return plan;
@@ -212,7 +260,7 @@ export class BusinessCleanupService {
 
   private withReportOrders(plan: CleanupPlan, summaries: ConflictSummary[]): BusinessCleanupConflictRow[] {
     const details = new Map<string, BusinessCleanupConflictOrder>();
-    for (const { orderNo, productionNo, customerId, customerName, createdAt } of [...plan.skipped, ...plan.externalOrders]) {
+    for (const { orderNo, productionNo, customerId, customerName, createdAt } of [...plan.orders, ...plan.externalOrders]) {
       details.set(orderNo, { orderNo, productionNo, customerId, customerName, createdAt });
     }
     return summaries.map((row) => ({
@@ -223,30 +271,31 @@ export class BusinessCleanupService {
   }
 
   async execute(dto: ExecuteBusinessCleanupDto, userId: number) {
-    const range = this.dateBounds(dto);
+    const selection = this.selectionOf(dto);
     const mode = modeOf(dto);
     const token = this.verifyToken(dto, userId, dto.previewToken, 'execute');
     const preview = await this.dataSource.transaction('REPEATABLE READ', (manager) =>
-      this.loadPlan(manager, range),
+      this.loadPlan(manager, selection, mode),
     );
     this.assertExecutable(preview, token, mode);
 
     try {
       return await this.dataSource.transaction('REPEATABLE READ', async (manager) => {
         await this.inventory.lock(manager, ['finished'], true);
-        // 正常成品写入先锁单头。以相同顺序锁住已预览的单头，再锁订单日期范围和插入间隙。
+        // 正常成品写入先锁单头。以相同顺序锁住已预览的单头，再锁命中订单和查询范围。
         const docIds = preview.rows.finishedDocs.map((row) => row.id);
         const docs = await this.readBy<DocumentRow>(manager, 't_finished_doc', [['id', docIds]], true);
-        const orders = await this.loadOrders(manager, range, true);
+        const orders = await this.loadOrders(manager, selection, true);
         await this.loadOrderIdentities(manager, preview.externalOrderIds, true);
-        const plan = await this.loadPlan(manager, range, orders);
+        const plan = await this.loadPlan(manager, selection, mode, orders);
         if (docs.length !== plan.rows.finishedDocs.length ||
             docs.some((doc, index) => doc.id !== plan.rows.finishedDocs[index].id)) {
           throw new ConflictException(STALE_PREVIEW);
         }
         this.assertExecutable(plan, token, mode);
 
-        const productIds = plan.deletionRows.products.map((row) => row.id);
+        const deletionRows = this.rowsForMode(plan, mode);
+        const productIds = deletionRows.products.map((row) => row.id);
         if (productIds.length) {
           await this.inventory.assertWritable(manager, 'finished', []);
           const [stocktake] = await manager.query(
@@ -257,10 +306,10 @@ export class BusinessCleanupService {
           );
           if (stocktake) throw new ConflictException(`范围内订单关联盘点单 ${stocktake.docNo}，不能清理`);
         }
-        const counts = rowCounts(plan.deletionRows);
+        const counts = rowCounts(deletionRows);
         for (const kind of CLEANUP_KINDS) {
           counts[kind] = 0;
-          for (const batch of sqlBatches(plan.deletionRows[kind].map((row) => row.id))) {
+          for (const batch of sqlBatches(deletionRows[kind].map((row) => row.id))) {
             const result: { affectedRows: number } = await manager.query(
               `DELETE FROM ${CLEANUP_TABLES[kind]} WHERE id IN (?)`, [batch],
             );
@@ -268,7 +317,13 @@ export class BusinessCleanupService {
             counts[kind] += result.affectedRows;
           }
         }
-        return { counts, skippedOrderCount: plan.skipped.length, mode };
+        return {
+          counts,
+          sharedFinishedDocCount: plan.sharedFinishedDocCount,
+          skippedOrderCount: mode === BUSINESS_CLEANUP_MODE.CASCADE_REFERENCES
+            ? plan.cascadeSkipped.length : plan.skipped.length,
+          mode,
+        };
       });
     } catch (error) {
       const code = (error as { code?: string }).code;
@@ -279,18 +334,60 @@ export class BusinessCleanupService {
     }
   }
 
-  private dateBounds({ dateFrom, dateTo }: BusinessCleanupRangeDto): DateBounds {
+  private selectionOf(dto: BusinessCleanupRangeDto): CleanupSelection {
+    if (dto.productionNo !== undefined || dto.productionNos !== undefined) {
+      if (dto.dateFrom !== undefined || dto.dateTo !== undefined) {
+        throw new BadRequestException('生产单号与日期范围只能选择一种清理定位');
+      }
+      if (dto.productionNo !== undefined && dto.productionNos !== undefined) {
+        throw new BadRequestException('请只提交一种生产单号参数');
+      }
+      const values = dto.productionNos !== undefined ? dto.productionNos : [dto.productionNo];
+      if (!Array.isArray(values) || !values.length || values.some((value) => typeof value !== 'string' || !value.trim())) {
+        throw new BadRequestException('请填写有效的生产单号');
+      }
+      const productionNos = [...new Set((values as string[]).map((value) => value.trim()))].sort();
+      if (productionNos.some((value) => Array.from(value).length > BUSINESS_CLEANUP_PRODUCTION_NO_MAX_LENGTH)) {
+        throw new BadRequestException('每个生产单号不能超过 64 个字符');
+      }
+      return { kind: 'productionNos', productionNos };
+    }
+    const { dateFrom, dateTo } = dto;
+    if (!dateFrom || !dateTo) throw new BadRequestException('请选择日期范围，或填写生产单号');
     if (dateFrom < '1000-01-01') throw new BadRequestException('开始日期超出可查询范围');
     assertNotBefore(dateFrom, dateTo, '结束日期不能早于开始日期');
     assertBusinessDateNotFuture(dateTo, '结束日期');
-    return [`${dateFrom} 00:00:00`, `${shiftBusinessDate(dateTo, 1)} 00:00:00`];
+    return {
+      kind: 'date', dateFrom, dateTo,
+      bounds: [`${dateFrom} 00:00:00`, `${shiftBusinessDate(dateTo, 1)} 00:00:00`],
+    };
+  }
+
+  private selectionLabel(selection: CleanupSelection) {
+    return selection.kind === 'productionNos'
+      ? cleanupProductionNosLabel(selection.productionNos)
+      : `订单创建日期 ${selection.dateFrom} 至 ${selection.dateTo}（北京时间）`;
+  }
+
+  private selectionFilename(selection: CleanupSelection) {
+    if (selection.kind === 'date') return `${selection.dateFrom}至${selection.dateTo}`;
+    const first = selection.productionNos[0].replace(/[\\/:*?"<>|]/g, '_');
+    const suffix = selection.productionNos.length > 1 ? `等${selection.productionNos.length}个` : '';
+    return `生产单号-${first}${suffix}`;
+  }
+
+  private rowsForMode(plan: CleanupPlan, mode: BusinessCleanupMode): CleanupRows {
+    if (mode === BUSINESS_CLEANUP_MODE.SKIP_CONFLICTS) return plan.deletionRows;
+    if (mode === BUSINESS_CLEANUP_MODE.CASCADE_REFERENCES) return plan.cascadeRows;
+    return plan.rows;
   }
 
   private signToken(
-    range: BusinessCleanupRangeDto, userId: number, digest: string, expiresAt: number, purpose: CleanupTokenPurpose,
+    selection: BusinessCleanupRangeDto, userId: number, digest: string, expiresAt: number, purpose: CleanupTokenPurpose,
   ) {
+    const normalized = this.selectionOf(selection);
     const signature = createHmac('sha256', this.config.getOrThrow<string>('JWT_SECRET'))
-      .update(JSON.stringify(['oms-business-cleanup', purpose, userId, modeOf(range), range.dateFrom, range.dateTo, digest, expiresAt]))
+      .update(JSON.stringify(['oms-business-cleanup', purpose, userId, modeOf(selection), normalized, digest, expiresAt]))
       .digest('hex');
     return `${expiresAt}.${digest}.${signature}`;
   }
@@ -318,6 +415,9 @@ export class BusinessCleanupService {
   }
 
   private canExecute(plan: CleanupPlan, mode: BusinessCleanupMode) {
+    if (mode === BUSINESS_CLEANUP_MODE.CASCADE_REFERENCES) {
+      return !plan.unbounded && plan.cascadeDeletable.length > 0;
+    }
     return !plan.unbounded && plan.deletable.length > 0 &&
       (mode === BUSINESS_CLEANUP_MODE.SKIP_CONFLICTS || plan.conflictCount === 0);
   }
@@ -325,21 +425,33 @@ export class BusinessCleanupService {
   private assertExecutable(plan: CleanupPlan, token: { digest: string; expiresAt: number }, mode: BusinessCleanupMode) {
     this.assertCurrent(plan, token);
     if (this.canExecute(plan, mode)) return;
+    if (mode === BUSINESS_CLEANUP_MODE.CASCADE_REFERENCES && plan.unbounded) {
+      throw new ConflictException('存在无法核实归属的记录，无法安全级联清理');
+    }
     if (plan.conflictCount) throw new ConflictException('存在关联冲突，请重新预览并核对单据');
-    throw new BadRequestException('当前日期范围没有可清理的订单');
+    throw new BadRequestException('当前清理定位没有可清理的订单');
   }
 
-  private loadOrders(manager: EntityManager, range: DateBounds, lock = false): Promise<OrderRow[]> {
-    return manager.query(
+  private async loadOrders(manager: EntityManager, selection: CleanupSelection, lock = false): Promise<OrderRow[]> {
+    const read = (where: string, params: [string, string] | [string[], string[]], indexHint = '') => manager.query<OrderRow[]>(
       `SELECT ${ORDER_FIELDS},
               SHA2(JSON_ARRAY(create_request_id, po_no, customer_id, order_date, salesman, merchandiser,
                    order_source, attachment_ids, status, is_opening, remark, other_req, creator_id,
                    creator_name, updated_by, updater_name, updated_at), 256) AS orderHash
-         FROM t_order FORCE INDEX (idx_order_created_at)
-        WHERE created_at >= ? AND created_at < ?
+         FROM t_order${indexHint}
+        WHERE ${where}
         ORDER BY created_at, id${lock ? ' FOR UPDATE' : ''}`,
-      range,
+      params,
     );
+    if (selection.kind === 'date') {
+      return read('created_at >= ? AND created_at < ?', selection.bounds, ' FORCE INDEX (idx_order_created_at)');
+    }
+    const orders: OrderRow[] = [];
+    for (const batch of sqlBatches(selection.productionNos)) {
+      const rows = await read('production_no IN (?) AND CAST(production_no AS BINARY) IN (?)', [batch, batch]);
+      for (const row of rows) orders.push(row);
+    }
+    return orders.sort((a, b) => a.createdAt.localeCompare(b.createdAt) || a.id - b.id);
   }
 
   /** 多个从属键分别查询并去重，既走索引，也能发现冗余订单 ID 与业务锚点不一致的历史记录。 */
@@ -374,8 +486,10 @@ export class BusinessCleanupService {
     return orders;
   }
 
-  private async loadPlan(manager: EntityManager, range: DateBounds, lockedOrders?: OrderRow[]): Promise<CleanupPlan> {
-    const orders = lockedOrders ?? await this.loadOrders(manager, range);
+  private async loadPlan(
+    manager: EntityManager, selection: CleanupSelection, mode: BusinessCleanupMode, lockedOrders?: OrderRow[],
+  ): Promise<CleanupPlan> {
+    const orders = lockedOrders ?? await this.loadOrders(manager, selection);
     const lock = Boolean(lockedOrders);
     const orderIds = new Set(orders.map((order) => order.id));
     const products = await this.readBy<OrderReference>(manager, 't_order_product', [['order_id', orderIds]], lock);
@@ -516,7 +630,7 @@ export class BusinessCleanupService {
       if (!doc) flag(docNode(item.doc_id), '单据归属异常', '成品单据缺失，无法核实明细归属', docNo(item.doc_id));
       const belongs = ownsProduct(item.order_id, item.order_product_id);
       if (belongs && outsideById.has(item.order_id)) {
-        flag(docNode(item.doc_id), '混合单据', '单据包含范围外订单的成品明细', docNo(item.doc_id),
+        flag(docNode(item.doc_id), MIXED_DOCUMENT, '单据包含范围外订单的成品明细', docNo(item.doc_id),
           originNo(doc), outsideById.get(item.order_id));
       } else if (!belongs || !orderIds.has(item.order_id)) {
         flag(docNode(item.doc_id), '单据归属异常', '包含无法核实订单或产品归属的明细', docNo(item.doc_id), originNo(doc));
@@ -552,9 +666,52 @@ export class BusinessCleanupService {
     for (const kind of CLEANUP_KINDS) {
       deletionRows[kind] = rows[kind].filter((row) => deletionRoots.has(links.root(nodes.get(row)!)));
     }
+    // 共用单据可按订单拆分明细。混合链上的其他归属或红字异常会阻止拆分。
+    const externalOrderRoots = new Set(externalOrderIds.map((id) => links.root(orderNode(id))));
+    const allowSplit = selection.kind === 'productionNos' && mode === BUSINESS_CLEANUP_MODE.CASCADE_REFERENCES;
+    const splitBlockers = new Map<string, ConflictSummary>();
+    for (const finding of directReport) {
+      if (finding.row.category === MIXED_DOCUMENT) continue;
+      const root = links.root(finding.node);
+      if (!splitBlockers.has(root)) splitBlockers.set(root, finding.row);
+    }
+    const cascadeDeletable = orders.filter((order) => {
+      const root = links.root(orderNode(order.id));
+      return !unbounded && (!externalOrderRoots.has(root) || (allowSplit && !splitBlockers.has(root)));
+    });
+    const cascadeOrderIds = new Set(cascadeDeletable.map((order) => order.id));
+    const cascadeSkipped = orders.filter((order) => !cascadeOrderIds.has(order.id));
+    const cascadeRoots = new Set(cascadeDeletable.map((order) => links.root(orderNode(order.id))));
+    const cascadeRows: CleanupRows = { ...rows };
+    for (const kind of CLEANUP_KINDS) {
+      if (kind === 'finishedDocs' || kind === 'finishedItems') continue;
+      cascadeRows[kind] = rows[kind].filter((row) => cascadeRoots.has(links.root(nodes.get(row)!)));
+    }
+    const retainedDocIds = new Set<number>();
+    const deletedItemDocIds = new Set<number>();
+    cascadeRows.finishedItems = finishedItems.filter((item) => {
+      const root = links.root(itemNode(item.id));
+      if (!cascadeRoots.has(root)) return false;
+      if (externalOrderRoots.has(root) && !cascadeOrderIds.has(item.order_id)) {
+        retainedDocIds.add(item.doc_id);
+        return false;
+      }
+      deletedItemDocIds.add(item.doc_id);
+      return true;
+    });
+    // 红字已按原单、原明细和所属产品核对，保留的红字仍有对应的原单与原明细。
+    cascadeRows.finishedDocs = finishedDocs.filter((doc) =>
+      cascadeRoots.has(links.root(docNode(doc.id))) && !retainedDocIds.has(doc.id),
+    );
+    const sharedFinishedDocCount = [...retainedDocIds].filter((id) => deletedItemDocIds.has(id)).length;
+    const sharedDocNumbers = new Set(finishedDocs
+      .filter((doc) => retainedDocIds.has(doc.id) && deletedItemDocIds.has(doc.id))
+      .map((doc) => doc.doc_no));
+    const reportSkipped = mode === BUSINESS_CLEANUP_MODE.CASCADE_REFERENCES ? cascadeSkipped : skipped;
     const report: ConflictSummary[] = [
-      ...skipped.map((order) => {
-        const finding = findingsByRoot.get(links.root(orderNode(order.id)));
+      ...reportSkipped.map((order) => {
+        const root = links.root(orderNode(order.id));
+        const finding = (allowSplit ? splitBlockers.get(root) : undefined) ?? findingsByRoot.get(root);
         return {
           category: '保留订单',
           orderNo: order.orderNo,
@@ -564,16 +721,23 @@ export class BusinessCleanupService {
           reason: finding?.reason ?? '无法确定冲突影响边界，本批订单均保留',
         };
       }),
-      ...directReport.map((finding) => finding.row),
+      ...directReport.map(({ row }) => row.category === MIXED_DOCUMENT && sharedDocNumbers.has(row.docNo)
+        ? { ...row, reason: '保留单据和范围外明细，仅删除已核实的试单明细' }
+        : row),
     ];
     const hash = createHash('sha256');
     for (const kind of CLEANUP_KINDS) {
       hash.update(`${kind}\n`);
       for (const row of rows[kind]) hash.update(`${JSON.stringify(row)}\n`);
     }
-    hash.update(JSON.stringify([extraGroups, extraProducts, externalOrders, report, deletable.map((row) => row.id)]));
+    hash.update(JSON.stringify([
+      extraGroups, extraProducts, externalOrders, report,
+      deletable.map((row) => row.id), cascadeDeletable.map((row) => row.id),
+      cascadeRows.finishedDocs.map((row) => row.id), cascadeRows.finishedItems.map((row) => row.id),
+    ]));
     return {
-      orders, deletable, skipped, rows, deletionRows, report, externalOrderIds, externalOrders,
+      orders, deletable, skipped, cascadeDeletable, cascadeSkipped, rows, deletionRows, cascadeRows,
+      report, externalOrderIds, externalOrders, sharedFinishedDocCount,
       unbounded, conflictCount: directReport.length, digest: hash.digest('hex'),
     };
   }

@@ -34,6 +34,6 @@ import { AnnouncementModule } from '../announcement/announcement.module';
     DatabaseUpgradeService,
     DatabaseAutoBackupService,
   ],
-  exports: [SystemConfigService],
+  exports: [SystemConfigService, BusinessCleanupService],
 })
 export class SystemConfigModule {}

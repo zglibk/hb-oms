@@ -12,6 +12,7 @@ import {
 import { tokenStore } from '@/utils/request';
 import { clearDictCache } from '@/composables/useDict';
 import { useAnnouncementStore } from '@/stores/announcement';
+import { useBusinessCleanupDraftStore } from '@/stores/business-cleanup';
 import { isSystemAdministrator } from '@hb-oms/shared';
 
 interface UserState {
@@ -46,6 +47,7 @@ export const useUserStore = defineStore('user', {
     async login(params: LoginParams) {
       useAnnouncementStore().resetSession();
       const res = await loginApi(params);
+      useBusinessCleanupDraftStore().$reset();
       tokenStore.set(res.accessToken, res.refreshToken);
       this.userInfo = res.userInfo;
       this.roles = res.roles;
@@ -58,6 +60,9 @@ export const useUserStore = defineStore('user', {
     /** 刷新页面后从 profile 恢复用户信息与菜单 */
     async loadProfile() {
       const res = await getProfile();
+      if (this.userInfo && this.userInfo.id !== res.userInfo.id) {
+        useBusinessCleanupDraftStore().$reset();
+      }
       this.userInfo = res.userInfo;
       this.roles = res.roles;
       this.roleNames = res.roleNames;
@@ -115,6 +120,7 @@ export const useUserStore = defineStore('user', {
 
     reset() {
       useAnnouncementStore().resetSession();
+      useBusinessCleanupDraftStore().$reset();
       tokenStore.clear();
       this.userInfo = null;
       this.roles = [];

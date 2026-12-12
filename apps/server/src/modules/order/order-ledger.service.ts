@@ -3,7 +3,7 @@ import { assertOrderProductVisible, orderOwnerId } from '../../common/utils/orde
 import { CustomerDisplayService, orderCustomerCodeSql } from '../../common/services/customer-display.service';
 import { UNLINKED_CUSTOMER_CODE } from '@hb-oms/shared';
 import { BadRequestException, Injectable } from '@nestjs/common';
-import { DataSource } from 'typeorm';
+import { DataSource, type EntityManager } from 'typeorm';
 import * as ExcelJS from 'exceljs';
 import {
   type LedgerSortField,
@@ -36,6 +36,7 @@ import {
   OUTBOUND_FAMILY_SQL,
 } from './order-owed.util';
 import { SystemConfigService } from '../system-config/system-config.service';
+import type { BusinessCleanupLedgerScope } from '../system-config/business-cleanup.service';
 import { dictLabeler, loadDictLabels } from '../../common/utils/dict-label.util';
 import { businessDate, businessToday } from '../../common/utils/date-range.util';
 import { createWorkbook } from '../../common/utils/excel.util';
@@ -67,6 +68,8 @@ import { styleLedgerExportSheet } from './order-ledger-export.style';
  * （本文件原先自带一份 5000 的副本，2026-08-12 收敛）。
  */
 const EXPORT_MAX_ROWS = EXPORT_ROW_LIMIT;
+type LedgerRows = Awaited<ReturnType<OrderLedgerService['findLedger']>>;
+type ReadScopedLedger = (read: (scope: BusinessCleanupLedgerScope) => Promise<LedgerRows>) => Promise<LedgerRows>;
 
 /**
  * 取台账行下各部件组的某个字段，去重后按组序用「/」并列。
@@ -243,15 +246,22 @@ export class OrderLedgerService {
     private readonly systemConfig: SystemConfigService,
   ) {}
 
-  async findLedger(query: QueryLedgerDto, user: CurrentUserPayload, owner = orderOwnerId(user)) {
+  async findLedger(
+    query: QueryLedgerDto, user: CurrentUserPayload, owner = orderOwnerId(user), scope?: BusinessCleanupLedgerScope,
+  ) {
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? 20;
+    const manager = scope?.manager ?? this.dataSource.manager;
 
     const where: string[] = ['o.status <> ?'];
-    const params: Array<string | number> = [ORDER_STATUS.CANCELLED];
+    const params: Array<string | number | number[]> = [ORDER_STATUS.CANCELLED];
     if (owner !== null) {
       where.push('o.creator_id = ?');
       params.push(owner);
+    }
+    if (scope) {
+      where.push('p.order_id IN (?)');
+      params.push(scope.orderIds);
     }
 
     if (query.orderProductId) {
@@ -411,7 +421,7 @@ export class OrderLedgerService {
 
     const allParams = [...joinParams, ...params];
 
-    const countRows: Array<{ cnt: number | string }> = await this.dataSource.query(
+    const countRows: Array<{ cnt: number | string }> = await manager.query(
       `SELECT COUNT(*) AS cnt ${fromSql}${havingSql}`,
       allParams,
     );
@@ -424,7 +434,7 @@ export class OrderLedgerService {
     }
     const sortDirection = query.sortOrder === 'asc' ? 'ASC' : 'DESC';
 
-    const rows: any[] = await this.dataSource.query(
+    const rows: any[] = await manager.query(
       `SELECT p.id AS orderProductId, p.order_id AS orderId, p.qty_pcs AS qtyPcs,
               o.order_no AS orderNo, o.order_date AS orderDate, o.customer_name AS customerName,
               o.salesman AS salesman, o.merchandiser AS merchandiser,
@@ -516,10 +526,10 @@ export class OrderLedgerService {
     });
 
     // 部件组明细：只查当前页这些产品行的组，一次查完（一页 20 行 × 三组＝60 行，很轻）
-    await this.attachPartGroups(list);
+    await this.attachPartGroups(list, manager);
 
     // 汇总卡：当前筛选结果的整体口径（不受分页影响，故单独聚合）
-    const sumRows: any[] = await this.dataSource.query(
+    const sumRows: any[] = await manager.query(
       // 注意：rows 是 MySQL 8 保留字（窗口函数），列别名必须避开
       `SELECT COUNT(*) AS rowCnt,
               SUM(p.qty_pcs) AS totalQty,
@@ -558,11 +568,11 @@ export class OrderLedgerService {
    * 60~100 行，一次 IN 查询就够；每展开一行打一次接口反而更慢、还要在前端做缓存。
    * 组级唯一还需实时聚合的只有**外发已回货**（外发仍锚部件组）。
    */
-  private async attachPartGroups(list: LedgerRow[]) {
+  private async attachPartGroups(list: LedgerRow[], manager: EntityManager) {
     const productIds = [...new Set(list.map((r) => r.orderProductId))].filter((v) => v > 0);
     if (!productIds.length) return;
 
-    const rows: any[] = await this.dataSource.query(
+    const rows: any[] = await manager.query(
       `SELECT g.id AS groupId, g.order_product_id AS pid, g.group_type AS groupType,
               g.product_model AS productModel, g.drawing_no AS drawingNo,
               g.drawing_version AS drawingVersion, g.material_thickness AS materialThickness,
@@ -581,7 +591,7 @@ export class OrderLedgerService {
 
     const groupIds = rows.map((row) => Number(row.groupId)).filter((id) => id > 0);
     const returnSideRows: any[] = groupIds.length
-      ? await this.dataSource.query(
+      ? await manager.query(
         `SELECT order_part_group_id AS groupId, side, SUM(return_qty) AS returnedQty
            FROM t_outsource_part
           WHERE order_part_group_id IN (${groupIds.map(() => '?').join(',')})
@@ -784,19 +794,22 @@ export class OrderLedgerService {
    * 超上限**拒绝而不是静默截断**：截断出去的表用户不会知道少了行，拿去对账
    * 反而比不给更糟。
    */
-  async exportExcel({ dimensionViewUnit, ...query }: ExportLedgerDto, user: CurrentUserPayload): Promise<Buffer> {
-    const { list, total, summary } = await this.findLedger({
+  async exportExcel(
+    { dimensionViewUnit, ...query }: ExportLedgerDto, user: CurrentUserPayload, readScoped?: ReadScopedLedger,
+  ): Promise<Buffer> {
+    const read = (scope?: BusinessCleanupLedgerScope) => this.findLedger({
       ...query,
       page: 1,
       pageSize: EXPORT_MAX_ROWS,
-    }, user);
+    }, user, undefined, scope);
+    const { list, total, summary } = readScoped ? await readScoped(read) : await read();
     if (!total) {
       throw new BadRequestException('当前筛选条件下没有台账数据，未生成导出文件');
     }
     if (total > EXPORT_MAX_ROWS) {
       throw new BadRequestException(
         `当前筛选结果 ${total} 行，超过单次导出上限 ${EXPORT_MAX_ROWS} 行；` +
-          '请先按客户 / 交期区间 / 只看有欠数等条件缩小范围再导出',
+          (readScoped ? '请减少本次查询的生产单号后重试' : '请先按客户 / 交期区间 / 只看有欠数等条件缩小范围再导出'),
       );
     }
 

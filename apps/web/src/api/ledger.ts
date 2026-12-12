@@ -1,4 +1,5 @@
-import type { DIMENSION_UNIT, LedgerSortField, LedgerSortOrder } from '@hb-oms/shared';
+import type { BusinessCleanupMode, DIMENSION_UNIT, LedgerSortField, LedgerSortOrder } from '@hb-oms/shared';
+import { downloadPostedFile } from '@/utils/download';
 import request from '@/utils/request';
 
 /**
@@ -217,3 +218,15 @@ export const exportLedger = (params: Omit<LedgerQuery, 'page' | 'pageSize'> & {
   dimensionViewUnit?: typeof DIMENSION_UNIT.MM | typeof DIMENSION_UNIT.INCH;
 }) =>
   request.get<any, Blob>('/api/order/ledger/export', { params, responseType: 'blob' });
+
+export interface CleanupLedgerExportQuery {
+  productionNos: string[];
+  mode: BusinessCleanupMode;
+  ledgerExportToken: string;
+}
+
+export const countCleanupLedgerExport = (data: CleanupLedgerExportQuery) =>
+  request.post<unknown, { total: number }>('/api/order/ledger/export/cleanup/count', data, { __silent: true } as any);
+
+export const downloadCleanupLedger = (data: CleanupLedgerExportQuery) =>
+  downloadPostedFile('/api/order/ledger/export/cleanup', data, '试单清理-订单跟踪台账.xlsx');
