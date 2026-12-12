@@ -135,6 +135,8 @@ const MIGRATIONS: string[] = [
   'migration-default-date-filter.sql',
   // 呆滞品补料厚、四类业务流水、月度台账及出货送货单权限
   'migration-dull-stock-monthly-ledger.sql',
+  // 呆滞品档案增加可选产品部件
+  'migration-dull-stock-product-part.sql',
   // 更新日志 v1.3.0“业务台账与打印功能优化”（仅数据，同版本同标题已存在即跳过）
   'migration-changelog-v1.3.0.sql',
   // 新增订单幂等键：重复/并发提交只创建一次
@@ -196,6 +198,7 @@ const forbiddenColumns = [
 
 /** 结构验证：关键表.列 存在性检查（随里程碑扩充） */
 const expectedColumns = [
+  't_dull_stock.product_part',
   't_stocktake.cutoff_at',
   't_stocktake.shutdown_id',
   't_stocktake_shutdown.resumed_at',

@@ -687,7 +687,7 @@ CREATE TABLE IF NOT EXISTS t_part_adjust (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COMMENT='部件台账变动流水（期初录入与手工调整共用；余量每次变动必留痕，禁止直接改数）';
 
 -- 呆滞品管理（2026-08-11 由「成品期初（不挂订单）」拆分独立）：
--- 已完结订单剩下的成品，逐批建档跟踪 期初/入库/出库/结存 四个数。
+-- 呆滞整品和部件按批次建档，跟踪期初、入库、出库和结存。
 -- **独立台账**：与订单跟踪台账四数、成品库存完全不联动。
 CREATE TABLE IF NOT EXISTS t_dull_stock (
   id             INT AUTO_INCREMENT PRIMARY KEY,
@@ -695,6 +695,7 @@ CREATE TABLE IF NOT EXISTS t_dull_stock (
   product_name   VARCHAR(128) NOT NULL DEFAULT '' COMMENT '产品名称（独立档案字段；不明确可为空）',
   customer_id    INT          NULL COMMENT '选择客户档案时记录的客户ID，历史或手填客户可为空',
   customer_name  VARCHAR(128) NOT NULL DEFAULT '' COMMENT '客户名称快照，可手填或留空，主数据改名不回写',
+  product_part   VARCHAR(32)  NOT NULL DEFAULT '' COMMENT '产品部件：whole整品 inner内轨 middle中轨 outer外轨 outer_middle外中轨 outer_inner外内轨；可为空',
   production_no  VARCHAR(64)  NOT NULL DEFAULT '' COMMENT '生产单号（可选来源快照；不明确可为空；不校验订单是否存在）',
   product_model  VARCHAR(128) NOT NULL DEFAULT '' COMMENT '产品型号（未填时按 货号+产品类型组合 自动拼，共享包 formatProductModel）',
   product_type   VARCHAR(128) NOT NULL DEFAULT '' COMMENT '产品类型多选组合串（字典序逗号拼接，如 standard,self_lock）',

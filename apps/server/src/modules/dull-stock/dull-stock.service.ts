@@ -7,7 +7,9 @@ import { DataSource, EntityManager, Repository } from 'typeorm';
 import { CustomerDisplayService, customerCodeSql } from '../../common/services/customer-display.service';
 import {
   DULL_STOCK_FLOW_TYPE,
+  DULL_STOCK_PRODUCT_PART_OPTIONS,
   dullStockFlowDirection,
+  dullStockProductPartLabel,
   dullStockFlowTypeLabel,
   RAIL_SECTION_OPTIONS,
   SIDE_OPTIONS,
@@ -76,8 +78,8 @@ type FlowDateRange = { from: string; to: string };
 /**
  * 呆滞品管理（2026-08-11 由「成品期初（不挂订单）」拆分独立）。
  *
- * **独立台账，与订单跟踪台账四数、成品库存完全不联动**——呆滞品是已完结订单剩下的成品，
- * 不再归属任何订单，它的出入库不影响任何订单的欠数，也不进 `/stock-balance`。
+ * **独立台账，与订单跟踪台账四数、成品库存完全不联动**——呆滞品不再归属任何订单，
+ * 可按整品或部件类别建档；它的出入库不影响任何订单的欠数，也不进 `/stock-balance`。
  *
  * 四个数：`结存数 = 期初数 + 入库数 − 出库数`。
  * 期初数在建档/编辑时录入；入库数与出库数**只由 `createFlow` / `removeFlow` 驱动**，
@@ -123,11 +125,16 @@ export class DullStockService {
     }
     if (query.surfaceType) qb.andWhere('d.surfaceType = :st', { st: query.surfaceType });
     if (query.side != null) qb.andWhere('d.side = :sd', { sd: query.side });
-    if (query.keyword) {
+    const keyword = query.keyword?.trim();
+    if (keyword) {
+      const partValues = DULL_STOCK_PRODUCT_PART_OPTIONS
+        .filter(({ label }) => label.includes(keyword))
+        .map(({ value }) => value);
       qb.andWhere(
         `(d.itemNo LIKE :kw OR d.productName LIKE :kw OR d.productModel LIKE :kw OR d.materialThickness LIKE :kw
-          OR d.customerName LIKE :kw OR d.productionNo LIKE :kw OR ${customerCodeSql('d')} LIKE :kw)`,
-        { kw: `%${query.keyword}%` },
+          OR d.customerName LIKE :kw OR d.productionNo LIKE :kw OR ${customerCodeSql('d')} LIKE :kw
+          ${partValues.length ? 'OR d.productPart IN (:...partValues)' : ''})`,
+        { kw: `%${keyword}%`, partValues },
       );
     }
     if (dateRange) {
@@ -359,8 +366,8 @@ export class DullStockService {
     }
 
     const customer = (await this.customerDisplay.resolve([row])).get(row);
-    const label = dictLabeler(await loadDictLabels(this.dataSource, ['surface_type']));
-    const surface = label('surface_type', row.surfaceType);
+    const surfaceTypeLabel = await this.loadSurfaceTypeLabeler();
+    const surface = surfaceTypeLabel(row.surfaceType);
     const surfaceColor = [surface === '无' ? '' : surface, row.color]
       .map((value) => String(value ?? '').trim())
       .filter(Boolean)
@@ -372,7 +379,13 @@ export class DullStockService {
       || productModelWithoutItemCode(row.productModel, row.itemNo)
       || row.itemNo
       || '';
-    const markedProductName = stockSideLabel ? `${productName}（${stockSideLabel}）` : productName;
+    const partLabel = dullStockProductPartLabel(row.productPart);
+    const printName = (name: string) => {
+      if (!name) return '';
+      const partMark = partLabel ? `（${partLabel}）` : '';
+      const namedPart = partMark && !name.endsWith(partMark) ? name + partMark : name;
+      return stockSideLabel ? `${namedPart}（${stockSideLabel}）` : namedPart;
+    };
     const docNo = `DSO${flow.flowDate.replaceAll('-', '')}-${String(flow.id).padStart(4, '0')}`;
 
     return {
@@ -401,11 +414,9 @@ export class DullStockService {
           poNo: '',
           materialCode: row.itemNo || '',
           customerDrawingNo: '',
-          productName: markedProductName,
+          productName: printName(productName),
           productRequirement: '',
-          productModel: stockSideLabel && row.productModel
-            ? `${row.productModel}（${stockSideLabel}）`
-            : row.productModel || '',
+          productModel: printName(row.productModel),
           itemNo: row.itemNo || '',
           specText: row.dimensionText || (row.dimensionMm ? `${row.dimensionMm}mm` : ''),
           materialThickness: row.materialThickness || '',
@@ -552,11 +563,13 @@ export class DullStockService {
 
     const wb = createWorkbook();
     const customer = await this.customerDisplay.formatter(all.list, true);
+    const surfaceTypeLabel = await this.loadSurfaceTypeLabeler();
     const ws = wb.addWorksheet('呆滞品');
     ws.columns = [
       { header: '产品代码' },
       { header: '产品名称' },
       { header: '客户' },
+      { header: '产品部件' },
       { header: '生产单号' },
       { header: '建档日期' },
       { header: '产品类型' },
@@ -585,13 +598,14 @@ export class DullStockService {
         r.itemNo || '',
         r.productName || '',
         customer.label(r),
+        dullStockProductPartLabel(r.productPart),
         r.productionNo || '',
         r.filingDate || '',
         formatProductTypes(r.productType || ''),
         labelOf(RAIL_SECTION_OPTIONS, r.railSection),
         r.dimensionMm || 0,
         r.materialThickness || '',
-        r.surfaceType || '',
+        surfaceTypeLabel(r.surfaceType),
         r.color || '',
         labelOf(SIDE_OPTIONS, r.side),
         unitLabel(r.unit),
@@ -610,7 +624,7 @@ export class DullStockService {
       ]);
     }
     styleSheet(ws, {
-      centerColumns: [4, 7, 8, 9, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23],
+      centerColumns: [4, 5, 8, 9, 10, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24],
     });
 
     const buf = await wb.xlsx.writeBuffer();
@@ -629,6 +643,7 @@ export class DullStockService {
       { header: '产品代码*' },
       { header: '产品名称' },
       { header: '客户' },
+      { header: '产品部件' },
       { header: '生产单号' },
       { header: '产品类型' },
       { header: '节数' },
@@ -643,10 +658,10 @@ export class DullStockService {
       { header: '备注' },
     ];
     ws.addRow([
-      '53#', '45#缓冲', '海尔', 'SC2508001', '普通,自锁', '三节轨', 450, '2.00',
+      '53#', '45#缓冲', '海尔', '整品', 'SC2508001', '普通,自锁', '三节轨', 450, '2.00',
       '电泳', '黑色', '', '支', businessToday(), 200, '示例行，导入前请删除',
     ]);
-    styleSheet(ws, { centerColumns: [6, 7, 8, 9, 10, 11, 12, 13] });
+    styleSheet(ws, { centerColumns: [4, 6, 7, 8, 9, 10, 11, 12, 13, 14] });
 
     addTipsSheet(wb, [
       ['一行 = 一批货', '呆滞品**刻意不设唯一键**：同产品代码同客户先后剩下的几批要各建各的档，所以导入的每一行都会**新建一条记录**，不会合并、不会覆盖。'],
@@ -654,6 +669,7 @@ export class DullStockService {
       ['产品代码', '必填。'],
       ['产品名称', '选填，填写实际品名；不要填写由产品代码和类型拼成的技术型号。'],
       ['客户 / 生产单号', '均为选填的来源信息。能确认客户 Logo 或原生产单号时如实填写；无法确认时可以留空，不要为了通过校验虚构内容。'],
+      ['产品部件', `选填，可填 ${DULL_STOCK_PRODUCT_PART_OPTIONS.map((o) => o.label).join(' / ')}；旧模板没有此列时按空值导入。`],
       ['产品类型', '可多选，用逗号分隔，如「普通,自锁」。'],
       ['节数', `可填 ${RAIL_SECTION_OPTIONS.map((o) => o.label).join(' / ')}，留空表示不区分。`],
       ['料厚', '选填，如 2.00、1.2×1.0×1.2；用于清单辨货和送货单打印。'],
@@ -678,16 +694,28 @@ export class DullStockService {
    */
   async importFromExcel(buffer: Buffer, user: CurrentUserPayload) {
     const ws = await loadFirstSheet(buffer);
-    // 兼容已下载的旧模板：旧版第 2～4 列是「客户 / 生产单号 / 产品型号」，
-    // 新版改为「产品名称 / 客户 / 生产单号」，总列数保持不变。
-    const hasProductNameColumn = cellString(ws.getRow(1).getCell(2)).replace(/[*＊\s]/g, '') === '产品名称';
-    const hasThicknessColumn = cellString(ws.getRow(1).getCell(8)).replace(/[*＊\s]/g, '') === '料厚';
-    const filingColumn = hasThicknessColumn ? 13 : 12;
-    const filingHeader = cellString(ws.getRow(1).getCell(filingColumn)).replace(/[*＊\s]/g, '');
-    if (filingHeader !== '建档日期') {
+    // 按表头名读取，兼容旧模板（无「产品部件」列，早期模板还使用「产品型号」列）。
+    const headerColumns = new Map<string, number>();
+    const header = ws.getRow(1);
+    for (let column = 1; column <= header.cellCount; column += 1) {
+      const name = cellString(header.getCell(column)).replace(/[*＊\s]/g, '');
+      if (name) headerColumns.set(name, column);
+    }
+    const columnOf = (...names: string[]) => names.map((name) => headerColumns.get(name)).find(Boolean);
+    const read = (row: typeof header, ...names: string[]) => {
+      const column = columnOf(...names);
+      return column ? cellString(row.getCell(column)) : '';
+    };
+    const readDate = (row: typeof header, ...names: string[]) => {
+      const column = columnOf(...names);
+      return column ? this.excelDateString(row.getCell(column)) : '';
+    };
+    if (!columnOf('建档日期')) {
       throw new BadRequestException('导入模板缺少「建档日期」列，请重新下载最新模板后填写');
     }
 
+    const productPartByLabel = new Map(DULL_STOCK_PRODUCT_PART_OPTIONS.map((o) => [o.label, o.value]));
+    const productPartValues = new Set(DULL_STOCK_PRODUCT_PART_OPTIONS.map((o) => o.value));
     const sideByLabel = new Map(SIDE_OPTIONS.map((o) => [o.label, o.value]));
     const railByLabel = new Map(RAIL_SECTION_OPTIONS.map((o) => [o.label, o.value]));
     const unitByLabel = new Map(UNIT_OPTIONS.map((o) => [o.label, o.value]));
@@ -697,20 +725,26 @@ export class DullStockService {
 
     ws.eachRow((row, idx) => {
       if (idx === 1) return; // 表头
-      const itemNo = cellString(row.getCell(1));
-      const productName = hasProductNameColumn ? cellString(row.getCell(2)) : '';
-      const customerName = cellString(row.getCell(hasProductNameColumn ? 3 : 2));
-      const productionNo = cellString(row.getCell(hasProductNameColumn ? 4 : 3));
-      const productModel = hasProductNameColumn ? '' : cellString(row.getCell(4));
-      const [typeText, railLabel, dimension] = [5, 6, 7].map((c) => cellString(row.getCell(c)));
-      const materialThickness = hasThicknessColumn ? cellString(row.getCell(8)) : '';
-      const offset = hasThicknessColumn ? 1 : 0;
-      const [surfaceType, color, sideLabel, unitLabelText] =
-        [8, 9, 10, 11].map((c) => cellString(row.getCell(c + offset)));
-      const filingDate = this.excelDateString(row.getCell(12 + offset));
-      const openingQty = cellString(row.getCell(13 + offset));
-      const remark = cellString(row.getCell(14 + offset));
-      if (![itemNo, productName, productModel, customerName, productionNo, typeText, unitLabelText, filingDate, openingQty].some(Boolean)) return;
+      const itemNo = read(row, '产品代码', '货号');
+      const productName = read(row, '产品名称');
+      const customerName = read(row, '客户');
+      const productPartText = read(row, '产品部件');
+      const productionNo = read(row, '生产单号');
+      const productModel = read(row, '产品型号');
+      const typeText = read(row, '产品类型');
+      const railLabel = read(row, '节数');
+      const dimension = read(row, '规格(mm)', '规格');
+      const materialThickness = read(row, '料厚');
+      const surfaceType = read(row, '表面处理');
+      const color = read(row, '颜色');
+      const sideLabel = read(row, '边别');
+      const unitLabelText = read(row, '单位');
+      const filingDate = readDate(row, '建档日期');
+      const openingQty = read(row, '期初数');
+      const remark = read(row, '备注');
+      if (![itemNo, productName, productPartText, productionNo, productModel, customerName, typeText,
+        railLabel, dimension, materialThickness, surfaceType, color, sideLabel, unitLabelText,
+        filingDate, openingQty, remark].some(Boolean)) return;
 
       const at = `第 ${idx} 行`;
       const rowErrors: string[] = [];
@@ -726,6 +760,15 @@ export class DullStockService {
         const hit = sideByLabel.get(sideLabel);
         if (!hit) rowErrors.push(`边别「${sideLabel}」无效，只能是 左 / 右`);
         else side = hit;
+      }
+
+      let productPart = '';
+      if (productPartText) {
+        const hit = productPartByLabel.get(productPartText)
+          ?? (productPartValues.has(productPartText) ? productPartText : undefined);
+        if (!hit) {
+          rowErrors.push(`产品部件「${productPartText}」无效，只能是 ${DULL_STOCK_PRODUCT_PART_OPTIONS.map((o) => o.label).join(' / ')}`);
+        } else productPart = hit;
       }
 
       let railSection = '';
@@ -773,6 +816,7 @@ export class DullStockService {
           itemNo,
           productName: productName || undefined,
           customerName: customerName || undefined,
+          productPart: productPart || undefined,
           productionNo: productionNo || undefined,
           productModel: productModel || undefined,
           productType,
@@ -1029,6 +1073,14 @@ export class DullStockService {
 
   /* ==================== 内部 ==================== */
 
+  private async loadSurfaceTypeLabeler() {
+    const labelOfSurface = dictLabeler(await loadDictLabels(this.dataSource, ['surface_type']));
+    return (value: string | null | undefined) => {
+      const label = labelOfSurface('surface_type', value?.trim()).trim();
+      return label.toLowerCase() === 'galvanized steel' ? '镀锌钢' : label;
+    };
+  }
+
   /** Excel 日期格可能是 Date 或文本，统一转成不含时区含义的 YYYY-MM-DD。 */
   private excelDateString(cell: import('exceljs').Cell): string {
     if (cell.value instanceof Date) {
@@ -1068,6 +1120,7 @@ export class DullStockService {
       itemNo,
       productName: (dto.productName ?? '').trim(),
       customerName,
+      productPart: (dto.productPart ?? '').trim(),
       productionNo,
       productModel: (dto.productModel ?? '').trim() || formatProductModel(itemNo, productType),
       productType,

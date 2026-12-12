@@ -122,8 +122,7 @@ export const PERMISSIONS: PermSeed[] = [
   { perm_code: 'stock-balance:import', perm_name: '批量导入成品库存', perm_type: 2, parent_code: 'stock-balance', sort: 1 },
   { perm_code: 'stock-balance:export', perm_name: '导出成品库存', perm_type: 2, parent_code: 'stock-balance', sort: 2 },
 
-  // 呆滞品管理（2026-08-11 由「成品期初（不挂订单）」拆分独立）：已完结订单剩下的成品，
-  // 逐批建档跟踪 期初/入库/出库/结存 四个数。紧挨成品库存，同为成品口径
+  // 呆滞品管理：整品和部件按批次建档，跟踪期初、入库、出库和结存。
   { perm_code: 'dull-stock', perm_name: '呆滞品管理', perm_type: 1, parent_code: 'material-mgmt', menu_path: '/dull-stock', component: 'dull-stock/index', icon: 'Warning', sort: 3 },
   { perm_code: 'dull-stock:create', perm_name: '新增呆滞品', perm_type: 2, parent_code: 'dull-stock', sort: 1 },
   { perm_code: 'dull-stock:update', perm_name: '编辑呆滞品', perm_type: 2, parent_code: 'dull-stock', sort: 2 },

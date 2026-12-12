@@ -4,7 +4,7 @@ import type { DeliveryNote } from './finished-stock';
 import type { PageResult } from './customer';
 
 /**
- * 呆滞品档案行（已完结订单剩下的成品，逐批建档）。
+ * 呆滞品档案行（整品或部件类别库存，逐批建档）。
  *
  * 四个数量列一律按本行 `unit` 计（1套=2支）；
  * `结存数 = 期初数 + 入库数 − 出库数`，其中入库数/出库数是流水累计值。
@@ -16,6 +16,7 @@ export interface DullStockRow {
   customerName: string;
   customerId?: number | null;
   customerCode?: string | null;
+  productPart: string;
   productionNo: string;
   productModel: string;
   productType: string;
@@ -103,6 +104,7 @@ export interface DullStockPayload {
   productName?: string;
   customerName?: string;
   customerId?: number | null;
+  productPart?: string;
   productionNo?: string;
   productModel?: string;
   productType?: string;

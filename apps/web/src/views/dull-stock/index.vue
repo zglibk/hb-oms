@@ -6,7 +6,7 @@
         <el-form-item label="关键字">
           <el-input
             v-model="query.keyword" clearable style="width: 240px"
-            placeholder="产品代码 / 产品名称 / 客户 / 生产单号"
+            placeholder="产品代码 / 名称 / 部件等"
             @input="scheduleKeywordSearch" @keyup.enter="runKeywordSearch"
           />
         </el-form-item>
@@ -66,13 +66,13 @@
         <!-- 同成品库存：el-tooltip 深色气泡 + 限宽折行，取代原生 title -->
         <hint-tip class="tip">
           <el-icon><InfoFilled /></el-icon>
-          已完结订单剩下的成品，<b>一条记录 = 一批货</b>。
+          呆滞成品或独立部件库存，<b>一条记录 = 一批货</b>；产品部件可选填。
           <b>结存数 = 期初数 + 客退 + 生产入库 − 生产领料 − 出货 + 盘点净调整</b>，点行首箭头看日期与明细。
           主列表按手工台账展示期初、四类变动数量与日期、结存；选择月份后切换为月度口径。
           “出货”送货单可从行末「更多 → 送货单」打印。
           客户和生产单号均为选填，无法确认来源时可以留空。
           本页是<b>独立台账</b>，不进订单跟踪台账、也不进成品库存。
-          <template #content>已完结订单剩下的成品，一条记录 = 一批货。主列表按手工台账展示生产单号、客户、产品属性、期初、客户退货、生产领料、生产入库、出货、结存和备注，四类变动同时显示数量与日期。月份留空看累计，选择月份看当月；库存变动发生日期默认今天，也可补录历史日期，不能选择未来日期；行末“更多 → 送货单”可选择具体出货记录。打印前必须补充客户。本页是独立台账，不进订单跟踪台账、也不进成品库存。</template>
+          <template #content>呆滞成品或独立部件库存，一条记录 = 一批货；产品部件可选整品、内轨、中轨、外轨、外中轨或外内轨。主列表按手工台账展示生产单号、客户、产品部件、产品属性、期初、客户退货、生产领料、生产入库、出货、结存和备注，四类变动同时显示数量与日期。月份留空看累计，选择月份看当月；库存变动发生日期默认今天，也可补录历史日期，不能选择未来日期；行末“更多 → 送货单”可选择具体出货记录。打印前必须补充客户。本页是独立台账，不进订单跟踪台账、也不进成品库存。</template>
         </hint-tip>
       </div>
 
@@ -139,6 +139,9 @@
         </el-table-column>
         <el-table-column label="客户" width="100" show-overflow-tooltip>
           <template #default="{ row }">{{ displayCustomer(row) || '—' }}</template>
+        </el-table-column>
+        <el-table-column label="产品部件" width="86" align="center" show-overflow-tooltip>
+          <template #default="{ row }">{{ dullStockProductPartLabel(row.productPart) || '—' }}</template>
         </el-table-column>
         <el-table-column label="产品代码" width="100" show-overflow-tooltip>
           <template #default="{ row }">{{ row.itemNo || '—' }}</template>
@@ -254,7 +257,7 @@
     <!-- 同一批货可能分多次出货：从主列表进入后先选择本次要打印的出货流水。 -->
     <el-dialog
       v-model="shipmentDialogVisible"
-      :title="`${shipmentRow?.productName || shipmentRow?.itemNo || '呆滞品'}－选择出货送货单`"
+      :title="`${shipmentRow ? stockRowLabel(shipmentRow) : '呆滞品'}－选择出货送货单`"
       width="680px"
     >
       <el-table :data="shipmentFlows" v-loading="shipmentLoading" border stripe>
@@ -317,6 +320,13 @@
                 <el-option v-for="c in customerOptions" :key="c.id" :label="displayCustomer(c)" :value="c.id">
                   <div class="dull-stock-customer-option"><span>{{ c.customerCode }}</span><span>{{ c.customerName }}</span></div>
                 </el-option>
+              </el-select>
+            </el-form-item>
+          </el-col>
+          <el-col :span="12">
+            <el-form-item label="产品部件">
+              <el-select v-model="form.productPart" clearable placeholder="选填" style="width: 100%">
+                <el-option v-for="o in DULL_STOCK_PRODUCT_PART_OPTIONS" :key="o.value" :label="o.label" :value="o.value" />
               </el-select>
             </el-form-item>
           </el-col>
@@ -425,7 +435,7 @@
       <el-alert
         v-if="flowRow"
         type="info" :closable="false" show-icon class="mb12"
-        :title="`${flowRow.itemNo}${flowRow.productName ? ' / ' + flowRow.productName : ''} — 当前结存 ${flowRow.balanceQty} ${unitLabel(flowRow.unit)}`"
+        :title="`${stockRowLabel(flowRow)} — 当前结存 ${flowRow.balanceQty} ${unitLabel(flowRow.unit)}`"
       />
       <el-form ref="flowFormRef" :model="flowForm" :rules="flowRules" label-width="100px" size="small">
         <el-form-item label="业务类型" prop="flowType">
@@ -539,8 +549,10 @@ import ColorTag from '@/components/ColorTag.vue';
 import {
   DULL_STOCK_FLOW_TYPE,
   DULL_STOCK_FLOW_TYPE_OPTIONS,
+  DULL_STOCK_PRODUCT_PART_OPTIONS,
   dullStockFlowDirection,
   dullStockFlowTypeLabel,
+  dullStockProductPartLabel,
 } from '@hb-oms/shared';
 
 /**
@@ -555,6 +567,8 @@ const router = useRouter();
 
 const today = () => formatBusinessDate(new Date());
 const unitLabel = (unit: string) => labelOf(UNIT_OPTIONS, unit);
+const stockRowLabel = (row: DullStockRow) =>
+  [row.itemNo, row.productName, dullStockProductPartLabel(row.productPart)].filter(Boolean).join(' / ');
 
 const loading = ref(false);
 const saving = ref(false);
@@ -786,6 +800,7 @@ const form = reactive({
   productName: '',
   customerName: '',
   customerId: null as number | null,
+  productPart: '' as string,
   productionNo: '',
   productTypes: [] as string[],
   railSection: '' as string | undefined,
@@ -856,6 +871,7 @@ function openForm(row?: DullStockRow) {
     ? form.customerId!
     : row ? displayCustomer(row) : '';
   form.productionNo = row?.productionNo ?? '';
+  form.productPart = row?.productPart ?? '';
   form.productTypes = parseProductTypes(row?.productType ?? '');
   form.railSection = row?.railSection ?? '';
   form.dimensionMm = row?.dimensionMm ?? 0;
@@ -884,6 +900,7 @@ async function onSubmitForm() {
       productName: form.productName?.trim() || undefined,
       customerName: form.customerName?.trim() || undefined,
       customerId: form.customerId,
+      productPart: form.productPart || undefined,
       productionNo: form.productionNo?.trim() || undefined,
       // 组合串必须规范化后再传，否则「普通,自锁」与「自锁,普通」在筛选与型号上表现不一致
       productType: normalizeProductTypes(form.productTypes),
@@ -912,7 +929,7 @@ async function onSubmitForm() {
 
 async function onDelete(row: DullStockRow) {
   await ElMessageBox.confirm(
-    `确定删除呆滞品「${row.itemNo}${row.productName ? ' / ' + row.productName : ''}」吗？`,
+    `确定删除呆滞品「${stockRowLabel(row)}」吗？`,
     '删除呆滞品',
     { type: 'warning' },
   );

@@ -1,3 +1,18 @@
+/** 呆滞品档案可登记整品或独立部件；与订单部件组共用编码，标签按本模块选项固定。 */
+export const DULL_STOCK_PRODUCT_PART_OPTIONS: Array<{ label: string; value: string }> = [
+  { label: '整品', value: 'whole' },
+  { label: '内轨', value: 'inner' },
+  { label: '中轨', value: 'middle' },
+  { label: '外轨', value: 'outer' },
+  { label: '外中轨', value: 'outer_middle' },
+  { label: '外内轨', value: 'outer_inner' },
+];
+
+export function dullStockProductPartLabel(value: string | null | undefined): string {
+  if (!value) return '';
+  return DULL_STOCK_PRODUCT_PART_OPTIONS.find((item) => item.value === value)?.label ?? value;
+}
+
 /** 呆滞品流水业务类型：方向由类型唯一决定，前后端不得各自维护映射。 */
 export const DULL_STOCK_FLOW_TYPE = {
   CUSTOMER_RETURN: 'customer_return',

@@ -1,7 +1,7 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import {
   DIMENSION_UNIT, STOCKTAKE_CUTOFF_LABEL, STOCKTAKE_DIFFERENCE_REPORTS, STOCKTAKE_LEDGER_LABEL, STOCKTAKE_STATE,
-  formatDimensionView, formatProductTypes, isStocktakeDifference, normalizeStocktakeLocation, partTypeLabel, railSectionLabel, sideLabel, stocktakeDispositionLabel,
+  dullStockProductPartLabel, formatDimensionView, formatProductTypes, isStocktakeDifference, normalizeStocktakeLocation, partTypeLabel, railSectionLabel, sideLabel, stocktakeDispositionLabel,
   type StocktakeDifferenceLayout, type StocktakeExportLayout, type StocktakeLedger,
 } from '@hb-oms/shared';
 import { CurrentUserPayload } from '../../common/decorators/current-user.decorator';
@@ -16,14 +16,17 @@ const COUNT_STAGE_LABEL = { initial: '初盘', recount: '复盘' } as const;
 type CountStage = keyof typeof COUNT_STAGE_LABEL;
 type StocktakeDetail = Awaited<ReturnType<StocktakeService['detail']>>;
 const COUNT_TIME_HEADER = '实盘时间';
-const LEFT_ALIGNED_HEADERS = new Set(['产品代码', '产品名称 / 部件', '生产单号', '客户', '客户代码']);
+const PRODUCT_PART_HEADER = '产品部件';
+const PRODUCT_PART_INDEX = 6;
+const LEFT_ALIGNED_HEADERS = new Set(['产品代码', '产品名称 / 部件', PRODUCT_PART_HEADER, '生产单号', '客户', '客户代码']);
 const COUNT_TEMPLATE_HEADERS = [
   '序号', '行版本', '盘点单号', '阶段标识', '产品代码', '产品名称',
   '单位', '位置', '实盘数量', COUNT_TIME_HEADER, '同秒收发（点数先/收发先）',
 ];
-const COUNT_TEMPLATE_CENTER_COLUMNS = COUNT_TEMPLATE_HEADERS.flatMap((header, index) =>
-  header === '产品代码' || header === '产品名称' ? [] : [index + 1],
-);
+const DULL_COUNT_TEMPLATE_HEADERS = [
+  ...COUNT_TEMPLATE_HEADERS.slice(0, PRODUCT_PART_INDEX), PRODUCT_PART_HEADER,
+  ...COUNT_TEMPLATE_HEADERS.slice(PRODUCT_PART_INDEX),
+];
 
 @Injectable()
 export class StocktakeExcelService {
@@ -41,13 +44,24 @@ export class StocktakeExcelService {
       return this.exportDifferences(task, countOnly, layout);
     }
     if (!stage && task.state === STOCKTAKE_STATE.COUNT) return this.exportInitialRecords(task, countOnly);
+    const isDull = task.ledger === 'dull';
+    const resultHeaders = [
+      '盘点单号', '行标识', '产品代码', '产品名称', ...(isDull ? [PRODUCT_PART_HEADER] : []),
+      '单位', '账面数', '实盘数', '差额', '原因',
+    ];
+    const headers = stage ? (isDull ? DULL_COUNT_TEMPLATE_HEADERS : COUNT_TEMPLATE_HEADERS) : resultHeaders;
+    const productCells = (source: StockIdentity) => {
+      const cells = [source.itemNo, source.productName || partTypeLabel(source.partType)];
+      if (isDull) cells.push(dullStockProductPartLabel(source.productPart));
+      return cells;
+    };
     const rows = task.rows.filter((row) => stage !== 'recount' || row.needsRecount);
     const data = stage ? rows.flatMap((row) => {
       const locations = row.initialCounts.length ? row.initialCounts.map((count) => count.location) : ['默认位置'];
-      return locations.map((location) => [row.id, row.version, task.docNo, COUNT_STAGE_LABEL[stage], row.source.itemNo,
-        row.source.productName || partTypeLabel(row.source.partType), row.unit === 'set' ? '套' : '支', location, '', '', '']);
+      return locations.map((location) => [row.id, row.version, task.docNo, COUNT_STAGE_LABEL[stage], ...productCells(row.source),
+        row.unit === 'set' ? '套' : '支', location, '', '', '']);
     }) : rows.map((row) => [
-      task.docNo, row.id, row.source.itemNo, row.source.productName || partTypeLabel(row.source.partType), row.unit === 'set' ? '套' : '支',
+      task.docNo, row.id, ...productCells(row.source), row.unit === 'set' ? '套' : '支',
       row.comparisonBookQty ?? '',
       row.final?.actual ?? '',
       row.final?.delta ?? '', row.reason ?? '',
@@ -58,19 +72,24 @@ export class StocktakeExcelService {
     }
     const workbook = createWorkbook();
     const sheet = workbook.addWorksheet(stage ? '实盘录入' : '盘点结果');
-    sheet.addRow(stage
-      ? COUNT_TEMPLATE_HEADERS
-      : ['盘点单号', '行标识', '产品代码', '产品名称', '单位', '账面数', '实盘数', '差额', '原因']);
+    sheet.addRow(headers);
     data.forEach((row) => sheet.addRow(row));
-    if (stage) sheet.getColumn(10).numFmt = '@';
-    styleSheet(sheet, stage ? { centerColumns: COUNT_TEMPLATE_CENTER_COLUMNS } : undefined);
-    if (stage) addTipsSheet(workbook, [
-      [COUNT_TIME_HEADER, '填写现场清点时的北京时间，格式为 YYYY-MM-DD HH:mm:ss。停产盘点复工后补录，按现场记录填写原实盘时间。'],
-      ['数量', '未盘留空，已清点且无实物填写 0。分位置时复制该行并修改位置、数量和实盘时间。'],
-      ['序号和行版本', '随模板生成，保持原值。模板过期时重新下载。'],
-      ['阶段标识', '系统按模板类型填入「初盘」或「复盘」，保持原值。'],
-      ['表头', '保留首行的列名和顺序。'],
-    ]);
+    if (stage) sheet.getColumn(headers.indexOf(COUNT_TIME_HEADER) + 1).numFmt = '@';
+    const centerColumns = headers.flatMap((header, index) =>
+      header === '产品代码' || header === '产品名称' ? [] : [index + 1],
+    );
+    styleSheet(sheet, stage ? { centerColumns } : undefined);
+    if (stage) {
+      const tips: Array<[string, string]> = [
+        [COUNT_TIME_HEADER, '填写现场清点时的北京时间，格式为 YYYY-MM-DD HH:mm:ss。停产盘点复工后补录，按现场记录填写原实盘时间。'],
+        ['数量', '未盘留空，已清点且无实物填写 0。分位置时复制该行并修改位置、数量和实盘时间。'],
+        ['序号和行版本', '随模板生成，保持原值。模板过期时重新下载。'],
+        ['阶段标识', '系统按模板类型填入「初盘」或「复盘」，保持原值。'],
+        ['表头', '保留首行的列名和顺序。'],
+      ];
+      if (isDull) tips.push([PRODUCT_PART_HEADER, '用于核对呆滞品批次，保留预填值。']);
+      addTipsSheet(workbook, tips);
+    }
     return { buffer: Buffer.from(await workbook.xlsx.writeBuffer()), filename: `${task.docNo}-${sheet.name}.xlsx` };
   }
 
@@ -83,6 +102,7 @@ export class StocktakeExcelService {
     const sourceColumns: Array<{ header: string; printWidth: number; pick: (source: StockIdentity) => string; optional?: boolean }> = [
       { header: '产品代码', printWidth: 15, pick: (source) => source.itemNo ?? '' },
       { header: '产品名称 / 部件', printWidth: 18, pick: (source) => source.productName || partTypeLabel(source.partType) },
+      { header: PRODUCT_PART_HEADER, printWidth: 10, pick: (source) => dullStockProductPartLabel(source.productPart), optional: ledger !== 'dull' },
       { header: '生产单号', printWidth: 16, pick: productionNo, optional: true },
       { header: '订单号', printWidth: 14, pick: (source) => showOrderNo ? source.orderNo ?? '' : '', optional: true },
       { header: customer.hidden ? '客户代码' : '客户', printWidth: 12, pick: customer.label, optional: true },
@@ -229,12 +249,14 @@ export class StocktakeExcelService {
     const sheet = await loadFirstSheet(buffer);
     if (sheet.rowCount > EXPORT_ROW_LIMIT + 1) throw new BadRequestException(`单次最多导入 ${EXPORT_ROW_LIMIT} 行`);
     const header = sheet.getRow(1);
-    const mismatch = COUNT_TEMPLATE_HEADERS.findIndex((title, index) => cellString(header.getCell(index + 1)) !== title);
+    const hasProductPartColumn = cellString(header.getCell(PRODUCT_PART_INDEX + 1)) === PRODUCT_PART_HEADER;
+    const headers = hasProductPartColumn ? DULL_COUNT_TEMPLATE_HEADERS : COUNT_TEMPLATE_HEADERS;
+    const mismatch = headers.findIndex((title, index) => cellString(header.getCell(index + 1)) !== title);
     if (mismatch !== -1) {
-      throw new BadRequestException(`Excel 第 ${mismatch + 1} 列表头应为「${COUNT_TEMPLATE_HEADERS[mismatch]}」，请使用下载的导入模板`);
+      throw new BadRequestException(`Excel 第 ${mismatch + 1} 列表头应为「${headers[mismatch]}」，请使用下载的导入模板`);
     }
     header.eachCell((cell, column) => {
-      if (column > COUNT_TEMPLATE_HEADERS.length && cellString(cell)) {
+      if (column > headers.length && cellString(cell)) {
         throw new BadRequestException(`Excel 第 ${column} 列为多余表头，请使用下载的导入模板`);
       }
     });
@@ -244,17 +266,24 @@ export class StocktakeExcelService {
     const rows: SaveStocktakeCountRowDto[] = [];
     const errors: string[] = [];
     const positions = new Set<string>();
+    const timeColumn = headers.indexOf(COUNT_TIME_HEADER) + 1;
     sheet.eachRow((row, index) => {
       if (index === 1) return;
-      const texts = Array.from({ length: COUNT_TEMPLATE_HEADERS.length }, (_, column) => cellString(row.getCell(column + 1)));
-      const [idText, versionText, doc, rowStage, code, , unit, location, qty, timeText, precedence] = texts;
-      const excelDate = row.getCell(10).value;
+      const texts = Array.from({ length: headers.length }, (_, column) => cellString(row.getCell(column + 1)));
+      const [idText, versionText, doc, rowStage, code] = texts;
+      const [unit, location, qty, timeText, precedence] = texts.slice(PRODUCT_PART_INDEX + Number(hasProductPartColumn));
+      const excelDate = row.getCell(timeColumn).value;
       // Excel 序列日期无时区。ExcelJS 用 UTC 表达单元格上的墙上时间。
       const time = excelDate instanceof Date ? excelDate.toISOString().slice(0, 19).replace('T', ' ') : timeText;
       if (!qty && !time) return;
       const lineId = Number(idText);
       const version = Number(versionText);
       const line = lineMap.get(lineId);
+      if (line && hasProductPartColumn && task.ledger === 'dull'
+        && texts[PRODUCT_PART_INDEX] !== dullStockProductPartLabel(line.source.productPart)) {
+        errors.push(`Excel 第 ${index} 行的产品部件与盘点行不符，请恢复模板预填值`);
+        return;
+      }
       const position = `${lineId}:${normalizeStocktakeLocation(location)}`;
       if (doc !== task.docNo || rowStage !== COUNT_STAGE_LABEL[stage] || !line || code !== (line.source.itemNo ?? '').trim()
         || unit !== (line.unit === 'set' ? '套' : '支') || version !== line.version

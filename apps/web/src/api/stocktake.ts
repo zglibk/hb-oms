@@ -34,6 +34,7 @@ export interface StocktakeSource extends CustomerDisplayFields {
   materialThickness?: string;
   railSection?: string;
   productType?: string;
+  productPart?: string;
   source?: string;
   dimensionMm: number;
 }

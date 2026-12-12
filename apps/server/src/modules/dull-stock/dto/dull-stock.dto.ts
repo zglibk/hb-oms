@@ -11,6 +11,7 @@ import {
 } from 'class-validator';
 import { Transform, Type } from 'class-transformer';
 import {
+  DULL_STOCK_PRODUCT_PART_OPTIONS,
   DULL_STOCK_FLOW_TYPE_OPTIONS,
   UNIT,
 } from '@hb-oms/shared';
@@ -43,6 +44,10 @@ export class DullStockAttrDto {
 
   @IsOptional() @IsString() @MaxLength(128, { message: '客户名称不能超过 128 个字符' }) customerName?: string;
   @IsOptional() @IsInt({ message: '客户ID无效' }) @Min(1, { message: '客户ID无效' }) customerId?: number | null;
+
+  @IsOptional()
+  @IsIn(['', ...DULL_STOCK_PRODUCT_PART_OPTIONS.map((item) => item.value)], { message: '产品部件无效' })
+  productPart?: string;
 
   @IsOptional() @IsString() @MaxLength(64, { message: '生产单号不能超过 64 个字符' }) productionNo?: string;
 
@@ -116,7 +121,7 @@ export class QueryDullStockDto {
 
   @IsOptional() @Type(() => Number) @IsInt() @Min(1) pageSize?: number;
 
-  /** 关键字：产品代码 / 产品名称 / 技术型号 / 客户 / 生产单号 模糊 */
+  /** 关键字：产品代码 / 产品名称 / 产品部件 / 技术型号 / 料厚 / 客户 / 生产单号 模糊 */
   @IsOptional() @IsString() keyword?: string;
 
   @IsOptional() @IsString() @MaxLength(32) surfaceType?: string;

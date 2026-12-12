@@ -11,7 +11,7 @@ import {
  * 呆滞品档案（2026-08-11 由「成品期初（不挂订单）」拆分独立）。
  *
  * **独立台账**：与订单跟踪台账四数、成品库存 `t_finished_balance` 完全不联动——
- * 呆滞品是已完结订单剩下的成品，不再归属任何订单，出入库也不影响任何订单的欠数。
+ * 呆滞品可按整品或部件类别建档，不再归属任何订单，出入库也不影响任何订单的欠数。
  *
  * **一行 = 一批呆滞货，刻意不设属性唯一键**：同货号同客户可能先后产生好几批呆滞，
  * 逐批建档才能分别追溯来源与处置进度（这正是原纯属性期初行做不到的——
@@ -53,6 +53,15 @@ export class DullStock {
     comment: '客户名称快照，可手填或留空，主数据改名不回写',
   })
   customerName: string;
+
+  @Column({
+    name: 'product_part',
+    type: 'varchar',
+    length: 32,
+    default: '',
+    comment: '产品部件：whole整品 inner内轨 middle中轨 outer外轨 outer_middle外中轨 outer_inner外内轨；可为空',
+  })
+  productPart: string;
 
   @Index('idx_production_no')
   @Column({

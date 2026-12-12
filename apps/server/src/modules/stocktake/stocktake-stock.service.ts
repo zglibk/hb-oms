@@ -1,6 +1,6 @@
 import { BadRequestException, Injectable } from '@nestjs/common';
 import {
-  PART_TYPE_OPTIONS, PRODUCT_TYPE_OPTIONS, RAIL_SECTION_OPTIONS, SIDE_OPTIONS, STOCKTAKE_MAX_SCOPE_ROWS,
+  DULL_STOCK_PRODUCT_PART_OPTIONS, PART_TYPE_OPTIONS, PRODUCT_TYPE_OPTIONS, RAIL_SECTION_OPTIONS, SIDE_OPTIONS, STOCKTAKE_MAX_SCOPE_ROWS,
   UNLINKED_CUSTOMER_CODE, type StocktakeLedger,
 } from '@hb-oms/shared';
 import { EntityManager } from 'typeorm';
@@ -31,6 +31,7 @@ export interface StockIdentity {
   railSection?: string;
   productType?: string;
   materialThickness?: string;
+  productPart?: string;
   source?: string;
 }
 
@@ -58,7 +59,7 @@ const CANDIDATES = {
   dull: {
     table: 't_dull_stock',
     qty: 'balance_qty',
-    select: `id, balance_qty AS qty, unit, item_no AS itemNo, product_name AS productName, side,
+    select: `id, balance_qty AS qty, unit, item_no AS itemNo, product_name AS productName, product_part AS productPart, side,
       dimension_mm AS dimensionMm, production_no AS source`,
     filter: '1 = 1',
     key: (row: StockIdentity) => batchInventoryKey(row.id),
@@ -108,6 +109,10 @@ function appendCandidateKeywords(
     );
   } else {
     columns.push('product_name', ledger === 'finished' ? 'batch_no' : 'production_no');
+    if (ledger === 'dull') {
+      columns.push('product_part');
+      labels.push([DULL_STOCK_PRODUCT_PART_OPTIONS, 'product_part = ?']);
+    }
   }
   const textMatches = columns.map((column) => keywordContainsSql(column));
   const orderColumns = ['o.production_no', 'o.order_no', useCustomerCode ? customerCodeForDisplay : 'o.customer_name'];

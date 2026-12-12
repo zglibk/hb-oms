@@ -7,6 +7,7 @@ import { formatProductTypes, railSectionLabel, sideLabel } from '@/constants/dic
 import { useUserStore } from '@/stores/user';
 import { useTagsStore } from '@/stores/tags';
 import { formatDateTime } from '@/utils/date';
+import { dullStockProductPartLabel } from '@hb-oms/shared';
 
 export type StocktakeShortcut = {
   action: 'start' | 'import' | 'preview';
@@ -42,7 +43,8 @@ export function pasteStocktakeKeywords(event: ClipboardEvent) {
 
 export function sourceLabel(source: StocktakeSource) {
   return [
-    source.productionNo || source.orderNo, source.customerName, source.batchNo, sideLabel(source.side),
+    source.productionNo || source.orderNo, source.customerName, source.productPart ? dullStockProductPartLabel(source.productPart) : '',
+    source.batchNo, sideLabel(source.side),
     stocktakeDimension(source.dimensionMm), source.materialThickness,
     source.railSection ? railSectionLabel(source.railSection) : '',
     source.productType ? formatProductTypes(source.productType) : '', source.source,

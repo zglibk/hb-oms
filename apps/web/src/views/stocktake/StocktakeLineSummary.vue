@@ -1,8 +1,9 @@
 <template>
   <div class="line-summary">
     <strong>{{ name }}</strong>
-    <dl v-if="code || productionNo || specification" class="line-summary__details">
+    <dl v-if="code || productPart || productionNo || specification" class="line-summary__details">
       <div v-if="code"><dt>产品代码：</dt><dd>{{ code }}</dd></div>
+      <div v-if="productPart"><dt>产品部件：</dt><dd>{{ productPart }}</dd></div>
       <div v-if="productionNo"><dt>生产单号：</dt><dd>{{ productionNo }}</dd></div>
       <div v-if="specification"><dt>规格：</dt><dd>{{ specification }}</dd></div>
     </dl>
@@ -13,6 +14,7 @@
 defineProps<{
   name: string;
   code?: string;
+  productPart?: string;
   productionNo?: string;
   specification?: string;
 }>();

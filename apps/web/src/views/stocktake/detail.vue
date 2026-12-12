@@ -109,6 +109,9 @@
         <el-table-column label="产品名称 / 部件" width="144" class-name="col-left" show-overflow-tooltip>
           <template #default="{ row }">{{ row.source.productName || partName(row.source.partType) || '—' }}</template>
         </el-table-column>
+        <el-table-column v-if="task.ledger === 'dull'" label="产品部件" width="92" show-overflow-tooltip>
+          <template #default="{ row }">{{ dullStockProductPartLabel(row.source.productPart) || '—' }}</template>
+        </el-table-column>
         <el-table-column v-if="sourceColumns.productionNo" label="生产单号" width="126" class-name="col-left" show-overflow-tooltip>
           <template #default="{ row }">{{ productionNoOf(row.source) || '—' }}</template>
         </el-table-column>
@@ -280,6 +283,9 @@
         <el-table-column :label="task?.ledger === 'part' ? '部件' : '产品名称'" min-width="120" class-name="col-left" show-overflow-tooltip>
           <template #default="{ row }">{{ row.productName || partName(row.partType) || '—' }}</template>
         </el-table-column>
+        <el-table-column v-if="task?.ledger === 'dull'" label="产品部件" width="92" show-overflow-tooltip>
+          <template #default="{ row }">{{ dullStockProductPartLabel(row.productPart) || '—' }}</template>
+        </el-table-column>
         <el-table-column v-if="task?.ledger !== 'part'" label="生产单号" min-width="128" class-name="col-left" show-overflow-tooltip>
           <template #default="{ row }">{{ productionNoOf(row) || '—' }}</template>
         </el-table-column>
@@ -374,6 +380,7 @@
     </el-dialog>
 
     <el-dialog v-model="reasonVisible" title="差异处理" width="min(550px, 94vw)" append-to-body>
+      <StocktakeLineSummary v-if="reasonLine && task?.ledger === 'dull'" v-bind="lineSummary(reasonLine)" class="stocktake-reason-summary" />
       <el-form label-width="90px">
         <el-form-item label="差异原因"><el-input v-model="reasonForm.reason" maxlength="255" type="textarea" /></el-form-item>
         <el-form-item v-if="reasonLine && !reasonLine.sourceId && reasonLine.disposition !== 'registered'" label="成品去向">
@@ -428,6 +435,9 @@
         <el-alert v-for="issue in preview.errors" :key="issue.lineId" :title="issue.message" type="warning" :closable="false" />
         <AppTable :data="preview.rows.filter((row) => row.delta)" row-key="id" max-height="360" empty-text="本单无库存调整差额">
           <el-table-column label="产品代码" min-width="100"><template #default="{ row }">{{ row.source.itemNo }}</template></el-table-column>
+          <el-table-column v-if="task?.ledger === 'dull'" label="产品部件" width="92" show-overflow-tooltip>
+            <template #default="{ row }">{{ dullStockProductPartLabel(row.source.productPart) || '—' }}</template>
+          </el-table-column>
           <el-table-column prop="book" label="账面" width="90" /><el-table-column prop="actual" label="实盘" width="90" />
           <el-table-column prop="delta" label="差额" width="90" /><el-table-column label="单位" width="80"><template #default="{ row }">{{ unitOf(row.unit) }}</template></el-table-column>
           <el-table-column label="处理" min-width="140"><template #default="{ row }">{{ dispositionLabel(row.disposition) || '调整原库存' }}</template></el-table-column>
@@ -462,7 +472,7 @@ import {
 import {
   PART_TYPE_OPTIONS, PRODUCT_TYPE_OPTIONS, RAIL_SECTION_OPTIONS, SIDE_OPTIONS, STOCKTAKE_LEDGER_LABEL,
   STOCKTAKE_CUTOFF_LABEL, STOCKTAKE_DIFFERENCE_REPORTS, STOCKTAKE_MAX_SCOPE_ROWS, STOCKTAKE_POLICY_LABEL, STOCKTAKE_STATE_LABEL,
-  isStocktakeDifference, normalizeStocktakeLocation, stocktakeDispositionLabel as dispositionLabel,
+  dullStockProductPartLabel, isStocktakeDifference, normalizeStocktakeLocation, stocktakeDispositionLabel as dispositionLabel,
 } from '@hb-oms/shared';
 import AppDimensionToggle from '@/components/AppDimensionToggle.vue';
 import AppPagination from '@/components/AppPagination.vue';
@@ -605,6 +615,7 @@ function lineSummary(row: StocktakeLine) {
   return {
     name: source.productName || partName(source.partType) || '库存明细',
     code: source.itemNo,
+    productPart: task.value?.ledger === 'dull' ? dullStockProductPartLabel(source.productPart) : undefined,
     productionNo: productionNoOf(source),
     specification: source.dimensionMm ? dimensionText(source.dimensionMm) : '',
   };
@@ -1129,6 +1140,7 @@ async function reverseLines(ids: number[]) {
 .count-entry { display: flex; gap: 16px; flex-wrap: wrap; margin-block: 5px; }
 :global(.stocktake-detail-dialog .el-dialog__title) { font-weight: 600; }
 .stocktake-dialog-body { display: grid; gap: 12px; }
+.stocktake-reason-summary { margin-bottom: 12px; }
 .count-positions {
   border: 1px solid var(--el-border-color-lighter);
   border-radius: var(--el-border-radius-base);
