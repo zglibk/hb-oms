@@ -684,7 +684,6 @@ function resetFilters() {
   dropFlowCache();
   load();
 }
-load();
 onActivated(load);
 
 /* ===== 批量导入 / 导出 ===== */

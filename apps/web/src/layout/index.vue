@@ -232,7 +232,7 @@
         <router-view v-slot="{ Component }">
           <!-- 仅缓存列表类页面（保留筛选条件与分页）；表单/详情页不缓存，
                每次进入都是全新状态。白名单为组件 name，见 CACHED_PAGES。 -->
-          <keep-alive :include="CACHED_PAGES" :max="12">
+          <keep-alive :include="CACHED_PAGES" :max="CACHED_PAGES.length">
             <component :is="Component" />
           </keep-alive>
         </router-view>
@@ -266,18 +266,27 @@
  * 组件推断名会重复，keep-alive 缓存互相顶替，onActivated 打到错误实例上，
  * 表现为"部分页面数据不刷新、手动 F5 才好"。因此各页面已显式命名，
  * 这里按名单缓存列表页（保留用户的筛选条件与分页），
- * 表单页/详情页刻意不入名单：每次进入重新初始化，避免陈旧数据与复用串台
- * （如 PlanForm 同时被"新建排产"与"编辑排产"两条路由复用）。
+ * 表单页和详情页每次进入重新初始化。上限跟随白名单，切换列表页时保留已访问的列表状态。
  */
 const CACHED_PAGES = [
   'OrderList',
-  'PlanList',
-  'PlanIssuedList',
-  'PlanReviewList',
-  'PlanDashboard',
-  'SubcontractList',
-  'FinishedStockPage',
+  'OrderLedger',
+  'OutsourceList',
+  'AssemblyList',
+  'FinishedStockList',
+  'StockBalance',
+  'DullStock',
+  'PartStock',
   'StocktakeList',
+  'ProductSummary',
+  'BasicProcessInfo',
+  'ProductionBomList',
+  'EquipmentInfo',
+  'HrEmployee',
+  'BasicCustomer',
+  'BasicSupplier',
+  'BasicJobLevel',
+  'BasicPosition',
   'SystemUserList',
   'SystemRoleList',
   'SystemMenuList',

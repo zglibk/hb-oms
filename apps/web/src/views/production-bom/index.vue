@@ -139,6 +139,8 @@
 </template>
 
 <script setup lang="ts">
+defineOptions({ name: 'ProductionBomList' });
+
 import { useCustomerDisplay } from '@/composables/useCustomerDisplay';
 import { onActivated, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
@@ -312,7 +314,6 @@ const summarizeImport = (res: { created: number; updated: number; itemTotal: num
   `导入成功：新增 ${res.created} 份，更新 ${res.updated} 份，共 ${res.itemTotal} 条明细`;
 
 getAllCustomers().then((rows) => (customers.value = rows));
-void load();
 onActivated(load);
 </script>
 

@@ -414,7 +414,7 @@
 
 <script setup lang="ts">
 import { useCustomerDisplay } from '@/composables/useCustomerDisplay';
-import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, reactive, ref } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onDeactivated, reactive, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import { ElMessage } from 'element-plus';
 import {
@@ -478,6 +478,7 @@ const { viewUnit: dimViewUnit, colLabel: dimColLabel, text: dimText } = useDimen
 
 const router = useRouter();
 const route = useRoute();
+const ledgerRouteName = route.name;
 const userStore = useUserStore();
 const canViewOrders = computed(() => userStore.hasPermission('order'));
 const loading = ref(false);
@@ -489,33 +490,41 @@ const summary = ref<LedgerSummary>({
   rows: 0, totalQty: 0, totalIn: 0, totalOut: 0,
   totalStock: 0, totalProductionOwed: 0, totalDeliveryOwed: 0,
 });
-const query = reactive({
-  page: 1,
-  pageSize: 15,
-  sortBy: 'orderDate' as LedgerSortField | undefined,
-  sortOrder: 'desc' as LedgerSortOrder | undefined,
-  keyword: '',
-  salesman: '',
-  merchandiser: '',
-  surfaceType: undefined as string | undefined,
-  assemblyWorkshop: undefined as string | undefined,
-  productType: undefined as string | undefined,
-  onlyOwed: false,
-  onlyOverdue: false,
-  hasFinishedInbound: false,
-  hasFinishedOutbound: false,
+function defaultLedgerFilters() {
+  return {
+    page: 1,
+    sortBy: 'orderDate' as LedgerSortField | undefined,
+    sortOrder: 'desc' as LedgerSortOrder | undefined,
+    keyword: '',
+    salesman: '',
+    merchandiser: '',
+    surfaceType: undefined as string | undefined,
+    assemblyWorkshop: undefined as string | undefined,
+    productType: undefined as string | undefined,
+    onlyOwed: false,
+    onlyOverdue: false,
+    hasFinishedInbound: false,
+    hasFinishedOutbound: false,
+  };
+}
+const defaultPageSize = 15;
+const query = reactive({ ...defaultLedgerFilters(), pageSize: defaultPageSize });
+const focusedProductId = computed(() => {
+  const id = Number(route.query.orderProductId);
+  return Number.isInteger(id) && id > 0 ? id : undefined;
 });
+const ledgerContext = computed(() => route.name === ledgerRouteName ? focusedProductId.value ?? null : undefined);
+let loadRequestId = 0;
 
 /**
  * 台账默认看近期历史至未来半年：例如 2026-10-24 → 2026-05-01 ~ 2027-04-24。
  * 从首页精确定位产品时不叠加默认区间，避免较早的逾期记录被日期条件挡掉。
  */
-const routeProductId = Number(route.query.orderProductId);
-const hasFocusedProduct = Number.isInteger(routeProductId) && routeProductId > 0;
-const deliveryRange = ref<[string, string] | null>(hasFocusedProduct ? null : defaultDeliveryDateRange());
+const deliveryRange = ref<[string, string] | null>(defaultDeliveryDateRange());
 
 /** 查询条件「更多」折叠区：默认收起；收起时按钮上显示折叠区里生效的条件个数 */
 const showMoreFilters = ref(false);
+let normalView: { query: typeof query; deliveryRange: typeof deliveryRange.value; showMore: boolean } | null = null;
 const moreFilterCount = computed(
   () =>
     [query.salesman, query.merchandiser, query.surfaceType, query.assemblyWorkshop, query.productType]
@@ -532,6 +541,8 @@ loadDict('assembly_workshop').then((rows: any[]) => {
 });
 
 async function load() {
+  const requestId = ++loadRequestId;
+  const context = ledgerContext.value;
   loading.value = true;
   try {
     const filters = ledgerFilters();
@@ -541,6 +552,7 @@ async function load() {
       page: query.page,
       pageSize: query.pageSize,
     });
+    if (requestId !== loadRequestId || context !== ledgerContext.value) return;
     list.value = res.list;
     total.value = res.total;
     summary.value = res.summary;
@@ -551,13 +563,14 @@ async function load() {
       const focusedRow = list.value.find((row) => row.orderProductId === focusedProductId);
       if (focusedRow) {
         await nextTick();
+        if (requestId !== loadRequestId || context !== ledgerContext.value) return;
         const currentTable = getTable();
         currentTable?.setScrollTop(0);
         currentTable?.toggleRowExpansion(focusedRow, true);
       }
     }
   } finally {
-    loading.value = false;
+    if (requestId === loadRequestId) loading.value = false;
   }
 }
 function onSortChange({ prop, order }: { prop?: string; order: 'ascending' | 'descending' | null }) {
@@ -581,42 +594,38 @@ const {
 /** 清空页面筛选及首页跳转带入的产品定位条件，恢复默认历史半年至未来半年的台账列表。 */
 async function resetFilters() {
   cancelKeywordSearch();
-  Object.assign(query, {
-    page: 1,
-    sortBy: 'orderDate',
-    sortOrder: 'desc',
-    keyword: '',
-    salesman: '',
-    merchandiser: '',
-    surfaceType: undefined,
-    assemblyWorkshop: undefined,
-    productType: undefined,
-    onlyOwed: false,
-    onlyOverdue: false,
-    hasFinishedInbound: false,
-    hasFinishedOutbound: false,
-  });
+  const wasFocused = focusedProductId.value !== undefined;
+  Object.assign(query, defaultLedgerFilters(), { pageSize: normalView?.query.pageSize ?? query.pageSize });
+  normalView = null;
   deliveryRange.value = defaultDeliveryDateRange();
   showMoreFilters.value = false;
 
-  // query 与表头箭头必须一起恢复默认排序；只改请求参数会让界面仍显示旧排序状态。
-  resettingSort.value = true;
-  try {
-    getTable()?.sort('orderDate', 'descending');
-    await nextTick();
-  } finally {
-    resettingSort.value = false;
-  }
+  await syncTableSort();
 
-  // 从首页点击记录进入时，URL 带 orderProductId；不移除它，重置后仍只会显示这一行。
   if (route.query.orderProductId != null) {
     const routeQuery = { ...route.query };
     delete routeQuery.orderProductId;
     await router.replace({ path: route.path, query: routeQuery });
+    if (wasFocused) return; // 切回普通列表时由路由监听刷新。
   }
   await loadFromTop();
 }
-load();
+
+/** 查询排序与表头箭头同步；程序刷新表头时保留当前页。 */
+async function syncTableSort() {
+  resettingSort.value = true;
+  try {
+    const currentTable = getTable();
+    if (query.sortBy && query.sortOrder) {
+      currentTable?.sort(query.sortBy, query.sortOrder === 'asc' ? 'ascending' : 'descending');
+    } else {
+      currentTable?.clearSort();
+    }
+    await nextTick();
+  } finally {
+    resettingSort.value = false;
+  }
+}
 
 /* ===== 行内展开：按需加载该产品行的三条流水 =====
  * 部件组明细（组类型/图号/版本/料厚/外发回货）已随主行返回，展开即可见，无需再请求；
@@ -646,9 +655,8 @@ const { exporting, exportWithConfirm } = useExcelExport();
 
 /** 列表、导出预检与实际导出共用筛选和排序条件。 */
 function ledgerFilters() {
-  const routeProductId = Number(route.query.orderProductId);
   return {
-    orderProductId: Number.isInteger(routeProductId) && routeProductId > 0 ? routeProductId : undefined,
+    orderProductId: focusedProductId.value,
     sortBy: query.sortBy,
     sortOrder: query.sortOrder,
     keyword: query.keyword || undefined,
@@ -685,7 +693,26 @@ function onExport() {
   });
 }
 
-onActivated(load);
+// 首页单行定位使用独立的查询条件，返回普通台账时恢复原有筛选和分页。
+watch(ledgerContext, async (context) => {
+  if (context === undefined) return;
+  if (context !== null || normalView) {
+    cancelKeywordSearch();
+    if (context !== null) {
+      normalView ??= { query: { ...query }, deliveryRange: deliveryRange.value, showMore: showMoreFilters.value };
+      Object.assign(query, defaultLedgerFilters(), { pageSize: defaultPageSize });
+      deliveryRange.value = null;
+      showMoreFilters.value = false;
+    } else if (normalView) {
+      Object.assign(query, normalView.query);
+      deliveryRange.value = normalView.deliveryRange;
+      showMoreFilters.value = normalView.showMore;
+      normalView = null;
+    }
+    await syncTableSort();
+  }
+  if (context === ledgerContext.value) await load();
+}, { immediate: true });
 
 /* 生产单号：等待双击时不立刻导航。键盘和带修饰键的点击继续使用链接原生行为。 */
 const orderLinkTimers = new Map<HTMLAnchorElement, number>();

@@ -205,7 +205,6 @@ function reload() {
   load();
 }
 const { schedule: scheduleKeywordSearch, flush: runKeywordSearch } = useDebouncedSearch(reload);
-load();
 onActivated(load);
 
 const deletingId = ref<number | null>(null);

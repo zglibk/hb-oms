@@ -214,7 +214,6 @@ function resetFilters() {
   deliveryRange.value = defaultDeliveryDateRange();
   runKeywordSearch();
 }
-load();
 onActivated(load);
 
 /* ===== 导出（预检 → 确认 → 下载，统一走 useExcelExport） ===== */

@@ -352,7 +352,6 @@ function reload() {
   loadFromTop();
 }
 const { schedule: scheduleKeywordSearch, flush: runKeywordSearch } = useDebouncedSearch(reload);
-load();
 onActivated(load);
 
 /* ===== 批量导入 / 导出 ===== */

@@ -184,7 +184,9 @@
 </template>
 
 <script setup lang="ts">
-import { computed, reactive, ref } from 'vue';
+defineOptions({ name: 'BasicCustomer' });
+
+import { computed, onActivated, reactive, ref } from 'vue';
 import { ElMessage, ElMessageBox, type FormInstance, type UploadFile } from 'element-plus';
 import { Plus, Edit, Delete, Search, Upload, Download, UploadFilled, View } from '@element-plus/icons-vue';
 import {
@@ -233,7 +235,7 @@ function reload() {
   load();
 }
 const { schedule: scheduleKeywordSearch, flush: runKeywordSearch } = useDebouncedSearch(reload);
-load();
+onActivated(load);
 
 /**
  * 送货单模板名。未绑定时显示「系统默认」而不是留空——

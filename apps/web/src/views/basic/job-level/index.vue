@@ -165,7 +165,6 @@ function reload() {
   load();
 }
 const { schedule: scheduleKeywordSearch, flush: runKeywordSearch } = useDebouncedSearch(reload);
-load();
 onActivated(load);
 
 const formVisible = ref(false);

@@ -352,7 +352,6 @@ function reload() {
   load();
 }
 const { schedule: scheduleKeywordSearch, flush: runKeywordSearch } = useDebouncedSearch(reload);
-load();
 onActivated(load);
 
 /* ===== 新增 / 编辑 ===== */

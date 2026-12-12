@@ -582,8 +582,6 @@ function resetSummaryFilters() {
   resetCustomerFilter();
   runSummarySearch();
 }
-loadSummary();
-
 /* ==================== Tab2 出入库汇总（期间） ==================== */
 const pLoading = ref(false);
 const pList = ref<PeriodSummaryRow[]>([]);

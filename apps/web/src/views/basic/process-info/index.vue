@@ -138,6 +138,8 @@
 </template>
 
 <script setup lang="ts">
+defineOptions({ name: 'BasicProcessInfo' });
+
 import { useCustomerDisplay } from '@/composables/useCustomerDisplay';
 import { onActivated, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
@@ -183,7 +185,6 @@ function reload() {
   load();
 }
 const { schedule: scheduleKeywordSearch, flush: runKeywordSearch } = useDebouncedSearch(reload);
-load();
 // 从表单子页面返回时（keep-alive 缓存场景）刷新列表
 onActivated(load);
 
