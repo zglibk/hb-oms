@@ -111,6 +111,7 @@ hb-oms 表现形态类似**仓库台账**，围绕订单逐行呈现四类数字
 ```
 
 - 日常业务中，**已确认单据禁止修改或删除**，更正一律开红字单（`biz_type='reversal'`，明细 `origin_item_id` 追溯原明细行）。上线试单整链清理见 §8.3。
+- 草稿可作废留档。具备删除权限的制单人或主管可删除整张草稿或已作废出入库单及全部明细。有库存流水、红字冲销或盘点凭证关联的单据应保留。系统记录删除操作和单号，库存余额保持原值。
 
 ### 3.4 装配批次状态机
 
@@ -644,7 +645,7 @@ LEFT JOIN (按 order_product_id 聚合 t_assembly_batch) asm ...
 | assembly | `GET /assembly/batch?orderPartGroupId=&side=` | 某组的批次明细 + 分边别小计（已录/已完成/已入库/可入库） |
 | assembly | `POST /assembly/batch`、`PUT /assembly/batch/:id`、`DELETE /assembly/batch/:id` | 装配批次增删改（按部件组+边别，一组多批）；编辑不含锚点；删/改受 §7.14 闸门约束 |
 | assembly | `GET /assembly/inbound-quota?orderPartGroupId=&side=` | 供成品入库表单查该组可入库量（§4.4 口径） |
-| finished-stock | `POST /finished-stock`（建单含明细）、`PUT /finished-stock/:id`（仅草稿）、`POST /finished-stock/:id/confirm`、`POST /finished-stock/:id/cancel`、`POST /finished-stock/:id/reverse`、`GET /finished-stock`、`GET /finished-stock/:id` | confirm 入库时校验装配闸门（§4.5）并驱动余额；reverse=生成红字单并自动确认，支持按行部分冲销；已确认单禁改禁作废 |
+| finished-stock | `POST /finished-stock`（建单含明细）、`PUT /finished-stock/:id`（仅草稿）、`POST /finished-stock/:id/confirm`、`POST /finished-stock/:id/cancel`、`DELETE /finished-stock/:id`（仅符合条件的草稿及作废单）、`POST /finished-stock/:id/reverse`、`GET /finished-stock`、`GET /finished-stock/:id` | confirm 入库时校验装配闸门（§4.5）并驱动余额；reverse=生成红字单并自动确认，支持按行部分冲销；已确认单禁改禁作废 |
 | finished-stock | `GET /finished-stock/balance`、`GET /finished-stock/group-options` | 成品库存（只读结存查询）；group-options 未传 limit 时返回当前业务类型的完整产品候选，按边别展开并附「可入库量」（入库）/「当前结存」（出库），`includeSearchText=true` 时附本地搜索索引 |
 | finished-stock | `GET /finished-stock/group-filter-options` | 保留兼容的服务端去重下拉接口；当前建单选择器改从首次取得的完整候选快照本地生成级联选项 |
 | finished-stock | `GET /finished-stock/:id/delivery-note-pdf?profileId=&version=&templateCode=`、`GET /finished-stock/:id/inbound-note-pdf?profileId=&version=` | 服务端渲染与屏幕相同的已发布纸型和版本；等待明确打印就绪标记后生成 PDF |
@@ -677,7 +678,7 @@ LEFT JOIN (按 order_product_id 聚合 t_assembly_batch) asm ...
 8. **并发**：单号采番走 NumberGeneratorService 原子自增；新增订单由前端首个异步步骤前锁保存入口，并以每张表单固定的 `create_request_id` + 数据库唯一索引保证重复/并发 POST 只落一张订单（PO#、生产单号均不作为唯一键）；余额增减在 `dataSource.transaction` 内行锁（`SELECT ... FOR UPDATE`）后更新，防并发超扣。
 9. **呆滞品是独立台账**：呆滞整品与部件在「呆滞品管理」逐批建档，记录期初、入库、出库、结存以及建档日期、料厚和可选的产品部件。库存变动细分客户退货、生产领料、生产入库和出货，可按月份汇总导出。出货流水可打印送货单，已有产品部件的档案会在品名中标注部件（§4.9）。
 10. **产品类型组合串**一律经共享包函数规范化（排序+拼接）后入库，禁止两端各自拆拼；被基础数据/台账引用的组合串口径一致。
-11. **业务记录修改权**：外发回厂记录（修改 / 删除）、装配批次（修改 / 删除）、成品出入库单草稿（编辑 / 确认 / 作废）只允许**记录创建人本人**，或**该模块主管角色**中、且记录创建人所在部门落在该主管角色**数据范围**内的用户操作；**管理员与超级管理员均不例外**。主管角色在系统配置「数据权限」按模块设定（缺省：外发=计划经理；装配=计划经理、生产经理；成品出入库=计划经理）。角色数据范围用于判定主管修改权。红字冲销是新开单据，按单据访问范围和冲销权限执行。
+11. **业务记录修改权**：外发回厂记录（修改 / 删除）、装配批次（修改 / 删除）、成品出入库草稿（编辑 / 确认 / 作废 / 删除）和作废单据（删除）只允许**记录创建人本人**，或**该模块主管角色**中、且记录创建人所在部门落在该主管角色**数据范围**内的用户操作；**管理员与超级管理员均不例外**。主管角色在系统配置「数据权限」按模块设定（缺省：外发=计划经理；装配=计划经理、生产经理；成品出入库=计划经理）。角色数据范围用于判定主管修改权。红字冲销是新开单据，按单据访问范围和冲销权限执行。
 
 **跟单员的订单可见范围**：跟单员账号按订单创建人 ID 查看本人录入的订单，订单管理、台账、首页订单统计、导出及关联业务查询均按同一范围取数。兼任业务经理、管理员或超级管理员时，按对应模块权限查看全量。成品单据跨多个订单时，跟单员仅能查看全部订单均由本人创建的整张单据。
 11. **客户资料**被订单引用后只能停用。客户档案导入保留已存业务快照。

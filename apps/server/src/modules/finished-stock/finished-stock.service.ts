@@ -1,7 +1,7 @@
 import { orderOwnerFilter, orderOwnerId, ownedOrderSql } from '../../common/utils/order-read-scope.util';
 import { dirname } from 'node:path';
 import { CustomerDisplayService, orderCustomerCodeSql, type CustomerReference } from '../../common/services/customer-display.service';
-import { BadRequestException, Injectable, NotFoundException } from '@nestjs/common';
+import { BadRequestException, ConflictException, Injectable, NotFoundException } from '@nestjs/common';
 import { InjectRepository } from '@nestjs/typeorm';
 import { DataSource, EntityManager, In, Repository, SelectQueryBuilder } from 'typeorm';
 import {
@@ -1707,6 +1707,40 @@ export class FinishedStockService {
     });
   }
 
+  /** 删除草稿或作废单时，已有库存流水、冲销或盘点凭证引用的单据需保留。 */
+  async remove(id: number, user: CurrentUserPayload) {
+    return this.dataSource.transaction('READ COMMITTED', async (mgr) => {
+      const doc = await this.lockDoc(mgr, id, orderOwnerId(user));
+      if (doc.status !== FINISHED_DOC_STATUS.DRAFT && doc.status !== FINISHED_DOC_STATUS.CANCELLED) {
+        throw new BadRequestException('仅可删除草稿或已作废的出入库单');
+      }
+      await this.ownership.assertCanModify('finished', doc, user, '删除');
+      if (doc.originDocId !== null || doc.bizType === FINISHED_BIZ_TYPE.REVERSAL ||
+          doc.bizType === FINISHED_BIZ_TYPE.STOCKTAKE_GAIN || doc.bizType === FINISHED_BIZ_TYPE.STOCKTAKE_LOSS) {
+        throw new ConflictException('红字冲销或盘点调整单需保留追溯记录');
+      }
+
+      const [reference] = await mgr.query(
+        `SELECT 1 WHERE EXISTS (SELECT 1 FROM t_finished_doc WHERE origin_doc_id = ?)
+          OR EXISTS (
+            SELECT 1 FROM t_finished_item i WHERE i.doc_id = ? AND (
+              i.origin_item_id IS NOT NULL
+              OR EXISTS (SELECT 1 FROM t_finished_item r WHERE r.origin_item_id = i.id)
+              OR EXISTS (SELECT 1 FROM t_inventory_event e WHERE e.ledger = 'finished' AND e.source_ref = CONCAT('item:', i.id))
+              OR EXISTS (SELECT 1 FROM t_stocktake_posting p WHERE p.ledger = 'finished' AND p.source_ref = CONCAT('item:', i.id))
+            )
+          )
+          OR EXISTS (SELECT 1 FROM t_stocktake_posting p WHERE p.ledger = 'finished' AND p.event_ref = ?)`,
+        [id, id, `doc:${id}`],
+      );
+      if (reference) throw new ConflictException('该单据已有库存流水或关联凭证，无法删除');
+
+      await mgr.getRepository(FinishedItem).delete({ docId: id });
+      await mgr.getRepository(FinishedDoc).delete(id);
+      return { id, docNo: doc.docNo };
+    });
+  }
+
   /* ==================== 确认（闸门 + 结存） ==================== */
 
   /**
@@ -2377,13 +2411,15 @@ export class FinishedStockService {
       .where('doc.id = :id', { id })
       .getOne();
     if (!doc) throw new NotFoundException('单据不存在');
-    await this.assertDocScope(mgr, id, owner);
+    if (owner !== null) await this.assertDocScope(mgr, id, owner);
     return doc;
   }
 
   private async assertDocScope(mgr: EntityManager, id: number, owner: number | null) {
-    if (owner === null) return;
-    const visible = await mgr.query(`SELECT 1 WHERE ${this.ownedDocSql('?')}`, [id, id, owner]);
-    if (!visible.length) throw new NotFoundException('单据不存在');
+    // 重放请求前先确认单据仍存在，避免返回已经删除的单据。
+    const query = mgr.getRepository(FinishedDoc).createQueryBuilder('d')
+      .select('d.id').where('d.id = :id', { id });
+    if (owner !== null) query.andWhere(this.ownedDocSql('d.id', ':owner'), { owner });
+    if (!await query.getRawOne()) throw new NotFoundException('单据不存在');
   }
 }

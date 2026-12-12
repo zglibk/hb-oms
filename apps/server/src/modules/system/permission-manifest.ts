@@ -115,6 +115,7 @@ export const PERMISSIONS: PermSeed[] = [
   // 已持有该权限的角色自动获得入库单打印权。
   { perm_code: 'finished-stock:print', perm_name: '打印单据', perm_type: 2, parent_code: 'finished-stock', sort: 6 },
   { perm_code: 'finished-stock:export', perm_name: '导出出入库记录', perm_type: 2, parent_code: 'finished-stock', sort: 7 },
+  { perm_code: 'finished-stock:delete', perm_name: '删除草稿及作废单据', perm_type: 2, parent_code: 'finished-stock', sort: 8 },
 
   { perm_code: 'stock-balance', perm_name: '成品库存', perm_type: 1, parent_code: 'material-mgmt', menu_path: '/stock-balance', component: 'stock-balance/index', icon: 'Files', sort: 2 },
   // 导入 = 批量搬上线前的存量，落地成一张 FGO 期初单（余额只能由单据驱动，§5.6），

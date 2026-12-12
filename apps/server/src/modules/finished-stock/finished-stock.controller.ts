@@ -3,6 +3,7 @@ import {
   BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
   Header,
   Param,
@@ -235,6 +236,19 @@ export class FinishedStockController {
   @OperationLog('成品出入库', '作废单据')
   async cancel(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: CurrentUserPayload) {
     return this.service.cancel(id, user);
+  }
+
+  @Delete(':id')
+  @RequirePermissions('finished-stock:delete')
+  @OperationLog('成品出入库', '删除单据', {
+    successDescription: (response) => {
+      const result = response as { docNo?: string; data?: { docNo?: string } } | undefined;
+      const docNo = result?.data?.docNo ?? result?.docNo;
+      return docNo ? `删除出入库单 ${docNo}` : undefined;
+    },
+  })
+  async remove(@Param('id', ParseIntPipe) id: number, @CurrentUser() user: CurrentUserPayload) {
+    return this.service.remove(id, user);
   }
 
   /**

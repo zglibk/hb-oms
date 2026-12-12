@@ -360,6 +360,9 @@ export const confirmFinishedDoc = (id: number, data: FinishedConfirmation) =>
 
 export const cancelFinishedDoc = (id: number) => request.post(`/api/finished-stock/${id}/cancel`);
 
+export const deleteFinishedDoc = (id: number) =>
+  request.delete<unknown, { id: number; docNo: string }>(`/api/finished-stock/${id}`);
+
 export const previewFinishedReversal = (id: number, data: ReversePayload) =>
   request.post<unknown, LateMovementPreview>(`/api/finished-stock/${id}/reverse-preview`, data);
 

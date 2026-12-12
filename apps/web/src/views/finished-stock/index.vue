@@ -220,7 +220,7 @@
         <el-table-column label="单据操作" width="164" fixed="right">
           <template #default="{ row: { doc: row } }">
             <app-actions>
-              <!-- 草稿的编辑 / 确认 / 作废只许制单人与出入库主管角色（服务端另有硬校验） -->
+              <!-- 草稿的编辑、确认、作废和删除沿用制单人与出入库主管的归属规则 -->
               <el-button
                 v-if="row.status === FINISHED_DOC_STATUS_VALUE.DRAFT"
                 size="small" v-permission.disable="'finished-stock:update'" link type="primary" :icon="Edit"
@@ -235,10 +235,16 @@
               >确认</el-button>
               <el-button
                 v-if="row.status === FINISHED_DOC_STATUS_VALUE.DRAFT"
-                size="small" v-permission.disable="'finished-stock:cancel'" link type="danger" :icon="Delete"
+                size="small" v-permission.disable="'finished-stock:cancel'" link type="warning" :icon="CircleClose"
                 :disabled="actingId !== null || row.canModify === false" :title="row.canModify === false ? NOT_OWNER_TIP : undefined"
                 :loading="actingId === row.id" @click="onCancel(row)"
               >作废</el-button>
+              <el-button
+                v-if="row.status === FINISHED_DOC_STATUS_VALUE.DRAFT || row.status === FINISHED_DOC_STATUS_VALUE.CANCELLED"
+                size="small" v-permission.disable="'finished-stock:delete'" link type="danger" :icon="Delete"
+                :disabled="actingId !== null || row.canModify === false" :title="row.canModify === false ? DELETE_OWNER_TIP : undefined"
+                :loading="actingId === row.id" @click="onDeleteDoc(row)"
+              >删除</el-button>
               <el-button
                 v-if="canReverse(row)"
                 size="small" v-permission.disable="'finished-stock:reverse'" link type="warning" :icon="RefreshLeft"
@@ -309,7 +315,7 @@
 import { computed, onActivated, reactive, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
-import { Search, Edit, Delete, CircleCheck, RefreshLeft, Download, Upload, Printer, Document, ArrowDown, QuestionFilled, SetUp, InfoFilled, Check } from '@element-plus/icons-vue';
+import { Search, Edit, Delete, CircleCheck, CircleClose, RefreshLeft, Download, Upload, Printer, Document, ArrowDown, QuestionFilled, SetUp, InfoFilled, Check } from '@element-plus/icons-vue';
 import {
   getFinishedDocList,
   getFinishedDocLines,
@@ -317,6 +323,7 @@ import {
   saveFinishedStockColumnPreferences,
   downloadFinishedDocExport,
   cancelFinishedDoc,
+  deleteFinishedDoc,
   reverseFinishedDoc,
   previewFinishedReversal,
   type FinishedDocRow,
@@ -452,6 +459,7 @@ function groupTypeText(item: FinishedItemRow | null): string {
 /** 车间字典（assembly_workshop）；历史 workTeam 是自由文本班组名，查不到就回落原值 */
 /** 不是自己制的草稿：只有制单人与出入库主管角色能编辑 / 确认 / 作废 */
 const NOT_OWNER_TIP = '只有制单人或主管角色（如计划经理）可以编辑、确认、作废这张草稿';
+const DELETE_OWNER_TIP = '只有制单人或主管角色（如计划经理）可以删除这张单据';
 const workshopDict = ref<Array<{ label: string; value: string }>>([]);
 loadDict('assembly_workshop').then((rows: any[]) => {
   workshopDict.value = rows.map((r) => ({ label: r.dictLabel, value: r.dictValue }));
@@ -659,6 +667,31 @@ async function onCancel(row: FinishedDocRow) {
     await cancelFinishedDoc(row.id);
     ElMessage.success('已作废');
     load();
+  } finally {
+    actingId.value = null;
+  }
+}
+
+async function onDeleteDoc(row: FinishedDocRow) {
+  if (actingId.value !== null) return;
+  actingId.value = row.id;
+  const docKind = row.status === FINISHED_DOC_STATUS_VALUE.DRAFT ? '草稿单据' : '作废单据';
+  try {
+    const confirmed = await ElMessageBox.confirm(
+      `确定永久删除${docKind}「${row.docNo}」及其全部明细吗？`, `删除${docKind}`,
+      { type: 'warning', confirmButtonText: '删除', confirmButtonClass: 'el-button--danger' },
+    ).catch(() => false);
+    if (!confirmed) return;
+    await deleteFinishedDoc(row.id);
+    ElMessage.success(`${docKind}已删除`);
+    await load();
+    const lastPage = Math.max(1, Math.ceil(total.value / query.pageSize));
+    if (query.page > lastPage) {
+      query.page = lastPage;
+      await loadFromTop();
+    }
+  } catch {
+    // 请求层提示错误，保留当前查询条件。
   } finally {
     actingId.value = null;
   }
