@@ -637,11 +637,12 @@ LEFT JOIN (按 order_product_id 聚合 t_assembly_batch) asm ...
 | order | `GET /order/ledger` | **订单跟踪台账**（§5.1 聚合，核心接口） |
 | order | `GET /order/ledger/detail?orderProductId=` | 台账行内展开：该产品的出入库/外发/装配三条流水，按需加载 |
 | order | `GET /order/ledger/export` | 台账 Excel 导出：按当前筛选和排序全量导出，主表与部件组明细通过序号对应。复用 findLedger，最多 5000 个订单产品行 |
+| order | `GET /order/export/total-plan/count`、`GET /order/export/total-plan` | 总计划预检和导出沿用订单管理的关键字字段与产品条件。关键字命中产品字段时须和其它产品条件命中同一行，命中订单信息时按产品条件取行。预检按订单产品行计数，最多导出 5000 行。 |
 | outsource | `POST /outsource`、`PUT /outsource/:id`、`POST /outsource/:id/send`、`POST /outsource/:id/close`、`POST /outsource/:id/cancel`、`GET /outsource`、`GET /outsource/:id` | send=登记实际发外日期；close=手工回齐关闭 |
 | outsource | `POST /outsource/item/:itemId/return`、`DELETE /outsource/return/:id` | 回货登记/撤销（撤销需权限，留操作日志） |
 | outsource | `GET /outsource/part-group-options` | 登记页部件组选择器；`all=true` 时一次返回全部需外发部件组，`includeSearchText=true` 附本地全局搜索索引；页面后续筛选不再请求接口 |
 | outsource | `GET /outsource/part-group-filter-options` | 保留兼容的服务端去重下拉接口；当前登记页改从首次取得的完整候选快照本地生成级联选项 |
-| assembly | `GET /assembly` | **装配管理列表**按订单产品一行，展示按部件组归并的组类型及订单产品的表面处理，聚合批次数、已录量、已完成量、最早未完成计划日与逾期标记。可按关键字、装配车间、交期区间、只看未装完及只看逾期筛选。页面首次进入与重置时默认勾选「只看未装完」。组类型和表面处理随装配汇总导出。 |
+| assembly | `GET /assembly` | **装配管理列表**按订单产品一行，展示产品级组类型、表面处理及整条产品的装配进度。可按关键字、车间、交期、只看未装完及只看逾期筛选，默认勾选「只看未装完」。车间与逾期条件同时启用时须命中同一批次。Excel 批次明细按车间和逾期条件筛选，产品汇总覆盖其全部批次。 |
 | assembly | `GET /assembly/batch?orderPartGroupId=&side=` | 某组的批次明细 + 分边别小计（已录/已完成/已入库/可入库） |
 | assembly | `POST /assembly/batch`、`PUT /assembly/batch/:id`、`DELETE /assembly/batch/:id` | 装配批次增删改（按部件组+边别，一组多批）；编辑不含锚点；删/改受 §7.14 闸门约束 |
 | assembly | `GET /assembly/inbound-quota?orderPartGroupId=&side=` | 供成品入库表单查该组可入库量（§4.4 口径） |

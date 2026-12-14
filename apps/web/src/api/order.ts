@@ -224,9 +224,12 @@ export const getOrderStaffOptions = () =>
 export const getOrderDetail = (id: number) =>
   request.get<any, OrderItem>(`/api/order/${id}`);
 
+export const countTotalPlan = (params: Omit<OrderQuery, 'page' | 'pageSize'>) =>
+  request.get<any, { total: number }>('/api/order/export/total-plan/count', { params });
+
 /** 导出总计划（按当前筛选全量导出，一行=一个产品行；四数与台账同口径） */
-export const exportTotalPlan = (params: Omit<OrderQuery, 'page' | 'pageSize'>) =>
-  request.get<any, Blob>('/api/order/export/total-plan', { params, responseType: 'blob' });
+export const downloadTotalPlan = (params: Omit<OrderQuery, 'page' | 'pageSize'>, filename: string) =>
+  downloadFile('/api/order/export/total-plan', params, filename);
 
 export const createOrder = (data: OrderPayload & { createRequestId: string }) =>
   request.post<any, { id: number; orderNo: string; deduplicated?: boolean }>('/api/order', data);

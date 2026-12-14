@@ -1,6 +1,7 @@
 import { CurrentUserPayload } from '../../common/decorators/current-user.decorator';
 import { assertOrderProductVisible, orderOwnerId } from '../../common/utils/order-read-scope.util';
 import { CustomerDisplayService, orderCustomerCodeSql } from '../../common/services/customer-display.service';
+import { orderManagementKeywordColumns } from './order-management-filter.util';
 import { UNLINKED_CUSTOMER_CODE } from '@hb-oms/shared';
 import { BadRequestException, Injectable } from '@nestjs/common';
 import { DataSource, type EntityManager } from 'typeorm';
@@ -70,6 +71,9 @@ import { styleLedgerExportSheet } from './order-ledger-export.style';
 const EXPORT_MAX_ROWS = EXPORT_ROW_LIMIT;
 type LedgerRows = Awaited<ReturnType<OrderLedgerService['findLedger']>>;
 type ReadScopedLedger = (read: (scope: BusinessCleanupLedgerScope) => Promise<LedgerRows>) => Promise<LedgerRows>;
+
+/** 总计划复用台账聚合，关键字与 PO# 使用订单管理的口径。 */
+type LedgerReadQuery = QueryLedgerDto & { orderManagement?: Pick<QueryOrderDto, 'keyword' | 'poNo'> };
 
 /**
  * 取台账行下各部件组的某个字段，去重后按组序用「/」并列。
@@ -247,7 +251,7 @@ export class OrderLedgerService {
   ) {}
 
   async findLedger(
-    query: QueryLedgerDto, user: CurrentUserPayload, owner = orderOwnerId(user), scope?: BusinessCleanupLedgerScope,
+    query: LedgerReadQuery, user: CurrentUserPayload, owner = orderOwnerId(user), scope?: BusinessCleanupLedgerScope,
   ) {
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? 20;
@@ -268,7 +272,13 @@ export class OrderLedgerService {
       where.push('p.id = ?');
       params.push(query.orderProductId);
     }
-    if (query.keyword) {
+    const management = query.orderManagement;
+    if (management?.keyword) {
+      const { order, product } = orderManagementKeywordColumns('p');
+      const columns = [...order, ...product];
+      where.push(`(${columns.map((column) => `${column} LIKE ?`).join(' OR ')})`);
+      params.push(...columns.map(() => `%${management.keyword}%`));
+    } else if (query.keyword) {
       // 生产图号在部件组上（展开行才显示），但要能搜到——故用 EXISTS 下钻匹配
       where.push(`(o.order_no LIKE ? OR o.customer_name LIKE ? OR o.production_no LIKE ? OR ${orderCustomerCodeSql()} LIKE ?
                    OR p.item_no LIKE ? OR p.product_name LIKE ? OR p.material_code LIKE ?
@@ -277,6 +287,10 @@ export class OrderLedgerService {
                                  AND (g2.product_model LIKE ? OR g2.drawing_no LIKE ?)))`);
       const kw = `%${query.keyword}%`;
       params.push(kw, kw, kw, kw, kw, kw, kw, kw, kw);
+    }
+    if (management?.poNo) {
+      where.push('o.po_no = ?');
+      params.push(management.poNo);
     }
     if (query.customerCode) {
       where.push(`BINARY ${orderCustomerCodeSql()} = BINARY ?`);
@@ -974,24 +988,14 @@ export class OrderLedgerService {
     return Buffer.from(await workbook.xlsx.writeBuffer());
   }
 
-  /**
-   * ===== 导出总计划（订单列表页，对齐 hb-mes 的「总计划」）=====
-   *
-   * 行粒度 = **订单产品行**（一行一个产品），与台账主列表一致；
-   * 总计划额外补充 PO、产品要求、片材等订单计划字段，台账侧重跟踪流转进度。
-   *
-   * **四数不另写聚合 SQL**：直接调 findLedger 取得产品行，
-   * 与台账页、订单自动完结共用同一份口径（§5.6）。一个产品跨多个部件组时，
-   * 组级字段（生产图号/版本/料厚/组类型）去重后用「/」并列。
-   */
-  async exportTotalPlan(query: QueryOrderDto, user: CurrentUserPayload, owner: number | null): Promise<Buffer> {
+  private findTotalPlan(query: QueryOrderDto, user: CurrentUserPayload, owner: number | null, pageSize: number) {
     // 台账口径本就排除作废单；按作废筛选再导出只会得到空文件，不如直说
     if (query.status === ORDER_STATUS.CANCELLED) {
       throw new BadRequestException('已作废订单不纳入总计划，请改选其他状态后再导出');
     }
 
-    const { list, total } = await this.findLedger({
-      keyword: query.keyword,
+    return this.findLedger({
+      orderManagement: { keyword: query.keyword, poNo: query.poNo },
       orderStatus: query.status,
       orderDateFrom: query.dateFrom,
       orderDateTo: query.dateTo,
@@ -1007,8 +1011,17 @@ export class OrderLedgerService {
       deliveryFrom: query.deliveryFrom,
       deliveryTo: query.deliveryTo,
       page: 1,
-      pageSize: EXPORT_MAX_ROWS,
+      pageSize,
     }, user, owner);
+  }
+
+  async countTotalPlan(query: QueryOrderDto, user: CurrentUserPayload, owner: number | null) {
+    return (await this.findTotalPlan(query, user, owner, 1)).total;
+  }
+
+  /** 总计划按订单产品行导出。数量及部件组信息复用台账聚合。 */
+  async exportTotalPlan(query: QueryOrderDto, user: CurrentUserPayload, owner: number | null): Promise<Buffer> {
+    const { list, total } = await this.findTotalPlan(query, user, owner, EXPORT_MAX_ROWS);
     if (!total) {
       throw new BadRequestException('当前筛选条件下没有订单数据，未生成导出文件');
     }

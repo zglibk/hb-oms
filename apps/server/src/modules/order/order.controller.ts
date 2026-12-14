@@ -127,11 +127,14 @@ export class OrderController {
     sendXlsx(res, buffer, '试单清理-订单跟踪台账.xlsx');
   }
 
-  /**
-   * 导出总计划（订单列表页，对齐 hb-mes）：按当前筛选全量导出，一行 = 一个产品行。
-   * 同样**必须在 `:id` 之前**注册，否则被参数路由吞掉（ParseIntPipe 直接 400）。
-   * 四数复用台账口径（见 order-ledger.service）；只读导出，按 §4.3 不标 @OperationLog。
-   */
+  @Get('export/total-plan/count')
+  @RequirePermissions('order:export')
+  async totalPlanCount(@Query() query: QueryOrderDto, @CurrentUser() user: CurrentUserPayload) {
+    const owner = await this.service.managementOwnerId(user);
+    return { total: await this.ledgerService.countTotalPlan(query, user, owner) };
+  }
+
+  /** 导出总计划，一行一个订单产品。四数复用台账口径。 */
   @Get('export/total-plan')
   @RequirePermissions('order:export')
   @SkipTransform()

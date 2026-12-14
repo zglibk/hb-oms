@@ -1,4 +1,4 @@
-import { orderCustomerCodeSql } from '../../common/services/customer-display.service';
+import { orderManagementKeywordColumns } from './order-management-filter.util';
 import {
   BadRequestException,
   ConflictException,
@@ -150,15 +150,6 @@ export class OrderService {
     if (query.dateTo) qb.andWhere('o.orderDate <= :dt', { dt: query.dateTo });
     if (query.salesman) qb.andWhere('o.salesman = :salesman', { salesman: query.salesman });
     if (query.merchandiser) qb.andWhere('o.merchandiser = :merchandiser', { merchandiser: query.merchandiser });
-    if (query.keyword) {
-      // 生产单号已上移订单级，直接查 o；货号仍在产品行，用子查询命中后回联订单
-      qb.andWhere(
-        `(o.orderNo LIKE :kw OR o.poNo LIKE :kw OR o.productionNo LIKE :kw OR o.customerName LIKE :kw
-          OR ${orderCustomerCodeSql()} LIKE :kw
-          OR o.id IN (SELECT p.order_id FROM t_order_product p WHERE p.item_no LIKE :kw OR p.customer_drawing_no LIKE :kw))`,
-        { kw: `%${query.keyword}%` },
-      );
-    }
     // 「更多」里的产品级条件：同一产品行同时满足才算（放进一个 EXISTS，不拆成多个）
     const pConds: string[] = [];
     const pParams: Record<string, string> = {};
@@ -193,9 +184,21 @@ export class OrderService {
       pConds.push('p2.delivery_date <= :dlt');
       pParams.dlt = query.deliveryTo;
     }
+    let headerOnlyMatch: string | undefined;
+    if (query.keyword) {
+      const { order, product } = orderManagementKeywordColumns('p2');
+      const matches = (columns: string[]) => columns.map((column) => `${column} LIKE :kw`).join(' OR ');
+      const headerMatch = matches(order);
+      const productMatch = matches(product);
+      // 无产品条件时，保留仅靠单头命中的历史空订单。
+      if (!pConds.length) headerOnlyMatch = headerMatch;
+      pConds.push(headerOnlyMatch ? `(${productMatch})` : `(${headerMatch} OR ${productMatch})`);
+      pParams.kw = `%${query.keyword}%`;
+    }
     if (pConds.length) {
+      const productExists = `EXISTS (SELECT 1 FROM t_order_product p2 WHERE p2.order_id = o.id AND ${pConds.join(' AND ')})`;
       qb.andWhere(
-        `EXISTS (SELECT 1 FROM t_order_product p2 WHERE p2.order_id = o.id AND ${pConds.join(' AND ')})`,
+        headerOnlyMatch ? `(${headerOnlyMatch} OR ${productExists})` : productExists,
         pParams,
       );
     }

@@ -48,6 +48,8 @@ import { IdempotencyService } from '../../common/services/idempotency.service';
 import { InventoryEventsService } from '../../common/services/inventory-events.service';
 import { OrderReferenceLockService } from '../../common/services/order-reference-lock.service';
 
+const OVERDUE_BATCH_SQL = 'b.actual_date IS NULL AND b.plan_date < CURDATE()';
+
 /** 装配管理列表行：按**订单产品行**一行，附该产品的装配进度聚合 */
 export interface AssemblyGroupRow {
   orderProductId: number;
@@ -151,8 +153,9 @@ export class AssemblyService {
     }
     if (query.workshop) {
       // 车间只存在于装配批次（订单环节不再安排计划车间），故只匹配批次实际车间
+      const overdue = query.onlyOverdue ? ` AND ${OVERDUE_BATCH_SQL}` : '';
       where.push(`EXISTS (SELECT 1 FROM t_assembly_batch b
-                           WHERE b.order_product_id = p.id AND b.workshop = ?)`);
+                           WHERE b.order_product_id = p.id AND b.workshop = ?${overdue})`);
       params.push(query.workshop);
     }
     if (query.deliveryFrom) {
@@ -166,7 +169,7 @@ export class AssemblyService {
     if (query.onlyUnfinished) {
       where.push('COALESCE(a.done_qty, 0) < p.qty_pcs');
     }
-    if (query.onlyOverdue) {
+    if (query.onlyOverdue && !query.workshop) {
       where.push('a.next_plan_date IS NOT NULL AND a.next_plan_date < CURDATE()');
     }
 
@@ -618,12 +621,14 @@ export class AssemblyService {
       ],
     });
 
-    const batches = await this.batchRepo.createQueryBuilder('b')
+    const batchQuery = this.batchRepo.createQueryBuilder('b')
       .where('b.orderProductId IN (:...ids)', { ids: all.list.map((r) => r.orderProductId) })
       .orderBy('b.actualDate', 'DESC')
       .addOrderBy('b.planDate', 'ASC')
-      .addOrderBy('b.id', 'ASC')
-      .getMany();
+      .addOrderBy('b.id', 'ASC');
+    if (query.workshop) batchQuery.andWhere('b.workshop = :workshop', { workshop: query.workshop });
+    if (query.onlyOverdue) batchQuery.andWhere(OVERDUE_BATCH_SQL);
+    const batches = await batchQuery.getMany();
     const batchesByProduct = new Map<number, AssemblyBatch[]>();
     for (const batch of batches) {
       const productBatches = batchesByProduct.get(batch.orderProductId) ?? [];

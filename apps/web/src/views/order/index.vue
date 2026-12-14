@@ -268,7 +268,8 @@ import {
   finishOrder,
   reopenOrder,
   deleteOrder,
-  exportTotalPlan,
+  countTotalPlan,
+  downloadTotalPlan,
   getOrderStaffOptions,
   type OrderItem,
   type OrderPartGroupItem,
@@ -295,6 +296,7 @@ import {
 } from '@/constants/dict';
 import { loadDict } from '@/composables/useDict';
 import { useDebouncedSearch } from '@/composables/useDebouncedSearch';
+import { useExcelExport } from '@/composables/useExcelExport';
 import { useTableViewport } from '@/composables/useTableViewport';
 import { useFeatureFlags } from '@/composables/useFeatureFlags';
 import { useDimensionView } from '@/composables/useDimensionView';
@@ -424,32 +426,19 @@ function resetFilters() {
 load();
 onActivated(load);
 
-/* ===== 导出总计划 =====
- * 一行 = 一个产品行；四数走台账口径（后端复用 findLedger，不另写聚合）。
- * 导的是**当前筛选的全量**，不是当前这一页，故导出前把条数摆给用户确认。 */
-const exporting = ref(false);
-async function onExportTotalPlan() {
-  if (!total.value) {
-    ElMessage.warning('当前筛选无订单数据，无需导出');
+const { exporting, exportWithConfirm } = useExcelExport();
+function onExportTotalPlan() {
+  const filters = filterParams();
+  if (filters.status === ORDER_STATUS_VALUE.CANCELLED) {
+    ElMessage.warning('已作废订单不纳入总计划，请改选其他状态后再导出');
     return;
   }
-  await ElMessageBox.confirm(
-    `将按当前筛选条件导出全部总计划到 Excel，共 <strong style="color:#f56c6c;">${total.value}</strong> 张订单，产品明细逐行展开。`,
-    '导出确认',
-    { type: 'info', dangerouslyUseHTMLString: true, confirmButtonText: '导出', cancelButtonText: '取消' },
-  );
-  exporting.value = true;
-  try {
-    const blob = await exportTotalPlan(filterParams());
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `总计划_${businessToday()}.xlsx`;
-    a.click();
-    URL.revokeObjectURL(url);
-  } finally {
-    exporting.value = false;
-  }
+  return exportWithConfirm({
+    name: '订单产品',
+    getCount: async () => (await countTotalPlan(filters)).total,
+    scopeText: (count) => `按当前筛选条件导出 <b>${count}</b> 条订单产品明细`,
+    run: () => downloadTotalPlan(filters, `总计划_${businessToday()}.xlsx`),
+  });
 }
 
 function openCreate() {

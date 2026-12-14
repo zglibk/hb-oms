@@ -85,7 +85,7 @@
       >
         <el-table-column type="expand" width="36" fixed="left">
           <template #default="{ row }">
-            <div class="expand-wrap" v-loading="flowLoadingId === row.id">
+            <div class="expand-wrap" v-loading="flowRequests.has(row.id)">
               <table v-if="(flows[row.id] ?? []).length" class="expand-grid">
                 <thead>
                   <tr>
@@ -128,7 +128,7 @@
                   </tr>
                 </tbody>
               </table>
-              <el-empty v-else description="暂无库存变动流水" :image-size="48" />
+              <el-empty v-else-if="!flowRequests.has(row.id)" description="暂无库存变动流水" :image-size="48" />
             </div>
           </template>
         </el-table-column>
@@ -629,18 +629,27 @@ function onCustomerPick(value: number | string | undefined) {
 }
 getAllCustomers().then((rows) => (customers.value = rows));
 
+let listRequest = 0;
 async function load() {
+  const request = ++listRequest;
+  const filters = { ...query };
   loading.value = true;
   try {
     const [res, sum] = await Promise.all([
-      getDullStockList({ ...query }),
-      getDullStockSummary({ ...query }),
+      getDullStockList(filters),
+      getDullStockSummary(filters),
     ]);
+    if (request !== listRequest) return;
     list.value = res.list;
     total.value = res.total;
     summary.value = sum;
+    const visibleIds = new Set(res.list.map(({ id }) => id));
+    for (const id of expandedFlowIds) {
+      if (!visibleIds.has(id)) expandedFlowIds.delete(id);
+      else if (!flows[id] && !flowRequests.has(id)) void loadFlows(id);
+    }
   } finally {
-    loading.value = false;
+    if (request === listRequest) loading.value = false;
   }
 }
 const { table, loadFromTop } = useTableViewport(load);
@@ -699,18 +708,18 @@ const onExport = () => exportWithConfirm({
 
 /* ===== 展开行：库存变动流水（按需加载） ===== */
 const flows = reactive<Record<number, DullStockFlowRow[]>>({});
-const flowLoadingId = ref<number | null>(null);
+const flowRequests = reactive(new Map<number, symbol>());
+let expandedFlowIds = new Set<number>();
 
 async function onExpand(row: DullStockRow, expandedRows: DullStockRow[]) {
-  const isOpen = Array.isArray(expandedRows)
-    ? expandedRows.some((r) => r.id === row.id)
-    : !!expandedRows;
-  if (!isOpen || flows[row.id]) return;
+  expandedFlowIds = new Set(expandedRows.map(({ id }) => id));
+  if (!expandedFlowIds.has(row.id) || flows[row.id] || flowRequests.has(row.id)) return;
   await loadFlows(row.id);
 }
 
 async function loadFlows(id: number) {
-  flowLoadingId.value = id;
+  const request = Symbol();
+  flowRequests.set(id, request);
   try {
     const res = await getDullStockFlows({
       dullId: id,
@@ -718,16 +727,23 @@ async function loadFlows(id: number) {
       flowDateFrom: query.flowDateFrom,
       flowDateTo: query.flowDateTo,
     });
-    flows[id] = res.list;
+    if (flowRequests.get(id) === request) flows[id] = res.list;
+  } catch {
+    // 请求层已提示失败，重新展开时允许重试。
   } finally {
-    flowLoadingId.value = null;
+    if (flowRequests.get(id) === request) flowRequests.delete(id);
   }
 }
 
-/** 改过数的行，展开缓存已过期，清掉让下次展开重新拉 */
+/** 月份或流水变化时，同时清理缓存并使旧请求失效。 */
 function dropFlowCache(id?: number) {
-  if (id != null) delete flows[id];
-  else Object.keys(flows).forEach((k) => delete flows[Number(k)]);
+  if (id != null) {
+    delete flows[id];
+    flowRequests.delete(id);
+  } else {
+    Object.keys(flows).forEach((key) => delete flows[Number(key)]);
+    flowRequests.clear();
+  }
 }
 
 async function onDeleteFlow(row: DullStockRow, flow: DullStockFlowRow) {
