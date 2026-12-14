@@ -117,6 +117,8 @@ type FinishedListItem = FinishedItem & {
   materialThickness: string | null;
 };
 
+type FinishedItemFilters = { conditions: string[]; params: Record<string, string | number> };
+
 type FinishedExportTrace = { itemId: number; poNo: string | null; originDocNo: string | null; occurredAt: string | null };
 
 type FinishedExportColumn = {
@@ -202,7 +204,12 @@ export class FinishedStockService {
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? 20;
     const owner = orderOwnerId(user);
-    const qb = await this.buildDocQuery(query, owner);
+    const qb = this.buildDocQuery(query, owner);
+    const { conditions, params } = await this.buildItemFilters(query);
+    if (conditions.length) {
+      qb.andWhere(`EXISTS (SELECT 1 FROM t_finished_item i WHERE i.doc_id = d.id AND ${conditions.join(' AND ')})`, params);
+    }
+    this.applySearchKeywords(qb, query.keyword, true);
     const [docs, total] = await qb.skip((page - 1) * pageSize).take(pageSize).getManyAndCount();
     const byDoc = await this.loadListItems(docs.map((doc) => doc.id), owner);
     const visibleDocs = owner === null ? docs : docs.filter((doc) => byDoc.has(doc.id));
@@ -223,26 +230,27 @@ export class FinishedStockService {
     };
   }
 
-  /** 命中整张单据后逐明细分页。旧单没有明细时保留一行供核对和操作。 */
+  /** 筛选和分页基于明细行，单据合计仍按整单计算。 */
   async findLines(query: QueryFinishedLineDto, user: CurrentUserPayload) {
     const page = query.page ?? 1;
     const pageSize = query.pageSize ?? 20;
     const owner = orderOwnerId(user);
-    const inchFactor = query.dimensionInch == null ? undefined : (await this.systemConfig.getFeatureFlags()).inchToMm;
-    const { total, references, docs, items, totals } = await this.dataSource.transaction('REPEATABLE READ', async (manager) => {
-      const qb = (await this.buildDocQuery(query, owner, manager, inchFactor))
-        .leftJoin(FinishedItem, 'line', 'line.docId = d.id');
-      const count = await qb.clone().select('COUNT(*)', 'total').orderBy().getRawOne<{ total: string }>();
+    const filters = await this.buildItemFilters(query);
+    const { total, itemTotal, references, docs, items, totals } = await this.dataSource.transaction('REPEATABLE READ', async (manager) => {
+      const qb = this.buildLineQuery(query, owner, manager, filters);
+      const count = await qb.clone().select('COUNT(*)', 'total').addSelect('COUNT(i.id)', 'itemTotal')
+        .orderBy().getRawOne<{ total: string; itemTotal: string }>();
       const total = Number(count?.total ?? 0);
-      if (page > Math.ceil(total / pageSize)) return { total, references: [], docs: [], items: [], totals: [] };
-      const references = await qb.select('d.id', 'docId').addSelect('line.id', 'itemId')
+      const itemTotal = Number(count?.itemTotal ?? 0);
+      if (page > Math.ceil(total / pageSize)) return { total, itemTotal, references: [], docs: [], items: [], totals: [] };
+      const references = await qb.select('d.id', 'docId').addSelect('i.id', 'itemId')
         .orderBy('d.docDate', 'DESC')
-        .addOrderBy('line.productionNo', 'ASC')
-        .addOrderBy('line.productName', 'ASC')
-        .addOrderBy('line.customerName', 'ASC')
+        .addOrderBy('i.productionNo', 'ASC')
+        .addOrderBy('i.productName', 'ASC')
+        .addOrderBy('i.customerName', 'ASC')
         // 同日同生产单、产品和客户时保留原有单据和单内顺序，保证分页稳定。
         .addOrderBy('d.id', 'DESC')
-        .addOrderBy('line.sort', 'ASC').addOrderBy('line.id', 'ASC')
+        .addOrderBy('i.sort', 'ASC').addOrderBy('i.id', 'ASC')
         .offset((page - 1) * pageSize).limit(pageSize)
         .getRawMany<{ docId: number; itemId: number | null }>();
       const docIds = [...new Set(references.map(({ docId }) => docId))];
@@ -254,9 +262,9 @@ export class FinishedStockService {
         .select('i.docId', 'docId').addSelect('COUNT(*)', 'itemCount').addSelect('SUM(i.quantity)', 'totalQty')
         .where('i.docId IN (:...docIds)', { docIds }).groupBy('i.docId')
         .getRawMany<{ docId: number; itemCount: string; totalQty: string }>();
-      return { total, references, docs, items, totals };
+      return { total, itemTotal, references, docs, items, totals };
     });
-    if (!docs.length) return { list: [], total, page, pageSize };
+    if (!docs.length) return { list: [], total, itemTotal, page, pageSize };
 
     const editable = await this.ownership.canModifyMany('finished', docs, user);
     const totalsByDoc = new Map(totals.map((row) => [row.docId, row]));
@@ -273,11 +281,11 @@ export class FinishedStockService {
       doc: docsById.get(docId)!,
       item: itemId === null ? null : itemsById.get(itemId)!,
     }));
-    return { list, total, page, pageSize };
+    return { list, total, itemTotal, page, pageSize };
   }
 
-  /** 列表与导出共享单据筛选及整单归属校验。 */
-  private async buildDocQuery(query: QueryFinishedDocDto, owner: number | null, manager?: EntityManager, inchFactor?: number) {
+  /** 单据级条件与整单归属校验。 */
+  private buildDocQuery(query: QueryFinishedDocDto, owner: number | null, manager?: EntityManager) {
     const qb = (manager?.getRepository(FinishedDoc) ?? this.docRepo).createQueryBuilder('d');
     if (owner !== null) qb.andWhere(this.ownedDocSql('d.id', ':owner'), { owner });
     if (query.bizType) qb.andWhere('d.bizType = :bt', { bt: query.bizType });
@@ -285,6 +293,10 @@ export class FinishedStockService {
     if (query.status != null) qb.andWhere('d.status = :st', { st: query.status });
     if (query.dateFrom) qb.andWhere('d.docDate >= :df', { df: query.dateFrom });
     if (query.dateTo) qb.andWhere('d.docDate <= :dt', { dt: query.dateTo });
+    return qb.orderBy('d.id', 'DESC');
+  }
+
+  private async buildItemFilters(query: QueryFinishedDocDto, inchFactor?: number): Promise<FinishedItemFilters> {
     let dimensionMm = query.dimensionMm;
     if (query.dimensionInch != null) {
       if (dimensionMm != null) throw new BadRequestException('产品规格只能选择一种单位');
@@ -315,28 +327,38 @@ export class FinishedStockService {
       itemParams.twoSectionMasks = matchingPartMasks(group.label, 'two_section');
       itemParams.threeSectionMasks = matchingPartMasks(group.label, 'three_section');
     }
-    if (itemFilters.length) {
-      qb.andWhere(
-        `EXISTS (SELECT 1 FROM t_finished_item i WHERE i.doc_id = d.id AND ${itemFilters.join(' AND ')})`,
-        itemParams,
-      );
-    }
-    splitSearchKeywords(query.keyword).forEach((term, index) => {
+    return { conditions: itemFilters, params: itemParams };
+  }
+
+  /** 列表、导出预检和 Excel 按同一明细行匹配。保留无明细历史单的列表占位行。 */
+  private buildLineQuery(
+    query: QueryFinishedDocDto, owner: number | null, manager: EntityManager,
+    filters: FinishedItemFilters,
+  ) {
+    const qb = this.buildDocQuery(query, owner, manager).leftJoin(FinishedItem, 'i', 'i.docId = d.id');
+    if (filters.conditions.length) qb.andWhere(filters.conditions.join(' AND '), filters.params);
+    this.applySearchKeywords(qb, query.keyword, false);
+    return qb;
+  }
+
+  private applySearchKeywords(qb: SelectQueryBuilder<FinishedDoc>, keyword: string | undefined, wholeDoc: boolean) {
+    const terms = splitSearchKeywords(keyword);
+    if (terms.length && !wholeDoc) qb.leftJoin('t_order', 'o', 'o.id = i.order_id');
+    terms.forEach((term, index) => {
       const key = `keyword${index}`;
       const match = (column: string) => keywordContainsSql(column, `:${key}`);
       const itemMatches = [
         'i.order_no', 'i.customer_name', 'i.production_no', 'i.item_no', 'i.product_name',
         'i.product_model', orderCustomerCodeSql(),
       ].map(match).join(' OR ');
-      qb.andWhere(
-        `(${match('d.docNo')} OR EXISTS (
+      const itemScope = wholeDoc
+        ? `EXISTS (
           SELECT 1 FROM t_finished_item i LEFT JOIN t_order o ON o.id = i.order_id
           WHERE i.doc_id = d.id AND (${itemMatches})
-        ))`,
-        { [key]: term },
-      );
+        )`
+        : `(${itemMatches})`;
+      qb.andWhere(`(${match('d.docNo')} OR ${itemScope})`, { [key]: term });
     });
-    return qb.orderBy('d.id', 'DESC');
   }
 
   private async loadListItems(docIds: number[], owner: number | null, manager?: EntityManager) {
@@ -1060,7 +1082,7 @@ export class FinishedStockService {
 
   /* ==================== 成品库存导入 / 导出 ==================== */
 
-  /** 按列表口径整单导出。在同一读取快照中分批取数，再把明细逐行写入 Excel。 */
+  /** 按列表口径筛选明细。在同一读取快照中分批取数，再逐行写入 Excel。 */
   async exportExcel(query: QueryFinishedDocDto, user: CurrentUserPayload, path: string, signal?: AbortSignal): Promise<void> {
     const { colorFieldEnabled, customerNameHidden, dimensionViewUnit, inchToMm } =
       await this.systemConfig.getFeatureFlags();
@@ -1112,11 +1134,12 @@ export class FinishedStockService {
     const headers = columns.map((column) => column.header);
     const centered = new Set(columns.flatMap((column, index) => column.alignLeft ? [] : [index + 1]));
     const owner = orderOwnerId(user);
+    const filters = await this.buildItemFilters(query, inchToMm);
     const sheets = await this.dataSource.transaction('REPEATABLE READ', async (manager) => {
-      const base = await this.buildDocQuery(query, owner, manager, inchToMm);
+      const base = this.buildLineQuery(query, owner, manager, filters).andWhere('i.id IS NOT NULL');
       const stage = (name: string, docQuery: SelectQueryBuilder<FinishedDoc>, direction?: number) => stageFinishedExportSheets(
         dirname(path), name, direction, headers,
-        this.exportRecordBatches(docQuery, owner, manager, columns, customerNameHidden, signal), signal,
+        this.exportRecordBatches(docQuery, manager, columns, customerNameHidden, signal), signal,
       );
       if (query.exportMode !== 'split') return stage('成品出入库记录', base);
       const inbound = base.clone().andWhere('d.direction = :inboundDirection', { inboundDirection: STOCK_DIRECTION.IN });
@@ -1133,19 +1156,25 @@ export class FinishedStockService {
   }
 
   private async *exportRecordBatches(
-    base: SelectQueryBuilder<FinishedDoc>, owner: number | null, manager: EntityManager,
+    base: SelectQueryBuilder<FinishedDoc>, manager: EntityManager,
     columns: FinishedExportColumn[], customerNameHidden: boolean, signal?: AbortSignal,
   ): AsyncGenerator<FinishedExportRow[]> {
     let beforeId: number | undefined;
     while (true) {
       signal?.throwIfAborted();
-      const page = base.clone().take(FINISHED_EXPORT_BATCH_SIZE);
+      const page = base.clone().select('d.id', 'docId').distinct().limit(FINISHED_EXPORT_BATCH_SIZE);
       if (beforeId !== undefined) page.andWhere('d.id < :beforeId', { beforeId });
-      const docs = await page.getMany();
-      if (!docs.length) return;
-      beforeId = docs[docs.length - 1].id;
-      const byDoc = await this.loadListItems(docs.map((doc) => doc.id), owner, manager);
-      const items = Array.from(byDoc.values()).flat();
+      const docIds = (await page.getRawMany<{ docId: number }>()).map(({ docId }) => docId);
+      if (!docIds.length) return;
+      beforeId = docIds[docIds.length - 1];
+      const refs = await base.clone().andWhere('d.id IN (:...docIds)', { docIds })
+        .select('i.id', 'itemId').addOrderBy('i.sort', 'ASC').addOrderBy('i.id', 'ASC')
+        .getRawMany<{ itemId: number }>();
+      const docs = await manager.getRepository(FinishedDoc).findBy({ id: In(docIds) });
+      const docsById = new Map(docs.map((doc) => [doc.id, doc]));
+      const items = await this.enrichListItems(await manager.getRepository(FinishedItem)
+        .findBy({ id: In(refs.map(({ itemId }) => itemId)) }), manager);
+      const itemsById = new Map(items.map((item) => [item.id, item]));
       const ids = items.map((item) => item.id);
       const [reversed, trace, customer] = await Promise.all([
         this.loadReversedQty(ids, manager),
@@ -1153,15 +1182,17 @@ export class FinishedStockService {
         this.customerDisplay.formatter(items, false, customerNameHidden, manager),
       ]);
       const traceByItem = new Map(trace.map((entry): [number, FinishedExportTrace] => [Number(entry.itemId), entry]));
-      yield docs.flatMap((doc) => (byDoc.get(doc.id) ?? []).map((item) => {
+      yield refs.map(({ itemId }) => {
+        const item = itemsById.get(itemId)!;
+        const doc = docsById.get(item.docId)!;
         const reversedQty = reversed.get(item.id) ?? 0;
         const row = { doc, item, reversed: reversedQty, customerLabel: customer.label(item), trace: traceByItem.get(item.id) };
         return {
           values: columns.map((column) => column.pick(row)), quantity: item.quantity,
           reversed: reversedQty, direction: doc.direction, confirmed: doc.status === FINISHED_DOC_STATUS.CONFIRMED,
         };
-      }));
-      if (docs.length < FINISHED_EXPORT_BATCH_SIZE) return;
+      });
+      if (docIds.length < FINISHED_EXPORT_BATCH_SIZE) return;
     }
   }
 

@@ -216,7 +216,7 @@ export const getFinishedDocList = (params: FinishedDocQuery) =>
   request.get<any, PageResult<FinishedDocRow>>('/api/finished-stock', { params });
 
 export const getFinishedDocLines = (params: FinishedDocQuery) =>
-  request.get<any, PageResult<FinishedDocLine>>('/api/finished-stock/lines', { params });
+  request.get<any, PageResult<FinishedDocLine> & { itemTotal: number }>('/api/finished-stock/lines', { params });
 
 interface FinishedStockColumnPreferences {
   hiddenColumns: FinishedStockColumnKey[] | null;

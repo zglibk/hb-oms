@@ -317,7 +317,6 @@ import { useRouter } from 'vue-router';
 import { ElMessage, ElMessageBox } from 'element-plus';
 import { Search, Edit, Delete, CircleCheck, CircleClose, RefreshLeft, Download, Upload, Printer, Document, ArrowDown, QuestionFilled, SetUp, InfoFilled, Check } from '@element-plus/icons-vue';
 import {
-  getFinishedDocList,
   getFinishedDocLines,
   getFinishedStockColumnPreferences,
   saveFinishedStockColumnPreferences,
@@ -555,8 +554,8 @@ function onExport(command: string | number | object) {
     name: '出入库',
     rowLimit: null,
     // 条数**每次实查**：用户改了筛选没点查询时，页面上的 total 还是上一次的数
-    getCount: async () => (await getFinishedDocList({ ...filters, page: 1, pageSize: 1 })).total,
-    scopeText: (n) => `按当前筛选条件导出 <b>${n}</b> 张单据的全部明细（一行一条明细），并${modeText}`,
+    getCount: async () => (await getFinishedDocLines({ ...filters, page: 1, pageSize: 1 })).itemTotal,
+    scopeText: (n) => `按当前筛选条件导出 <b>${n}</b> 条明细，并${modeText}`,
     run: () => downloadFinishedDocExport({ ...filters, exportMode }),
   });
 }
