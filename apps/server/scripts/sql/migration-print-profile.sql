@@ -55,7 +55,7 @@ SET @continuous_delivery := JSON_OBJECT(
 );
 SET @a5_delivery := JSON_SET(@continuous_delivery, '$.paper.widthMm', 210, '$.paper.heightMm', 148, '$.paper.bodyWidthMm', 210, '$.paper.bodyHeightMm', 148, '$.paper.driverFormName', 'A5', '$.paper.driverOrientation', 'landscape');
 SET @continuous_inbound := JSON_SET(@continuous_delivery, '$.pagination.rowsPerPage', 7);
-SET @a5_inbound := JSON_SET(@continuous_inbound, '$.paper.widthMm', 210, '$.paper.heightMm', 148, '$.paper.bodyWidthMm', 210, '$.paper.bodyHeightMm', 148, '$.paper.driverFormName', 'A5', '$.paper.driverOrientation', 'landscape', '$.pagination.rowsPerPage', 8);
+SET @a5_inbound := @a5_delivery;
 SET @a4_inbound := JSON_SET(@continuous_inbound, '$.paper.widthMm', 210, '$.paper.heightMm', 297, '$.paper.bodyWidthMm', 210, '$.paper.bodyHeightMm', 297, '$.paper.driverFormName', 'A4', '$.paper.driverOrientation', 'portrait', '$.pagination.rowsPerPage', 24);
 SET @a4_inbound_existed := (
   SELECT COUNT(*) FROM t_print_profile
