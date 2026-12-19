@@ -226,7 +226,7 @@ async function saveDefault(type: PrintDocumentType) {
 
 function formatFontScale(value: number) { return `${value}%`; }
 const editorOpen = ref(false); const editingId = ref<number>(); const editorName = ref(''); const editorType = ref<PrintDocumentType>('delivery_note');
-const editorConfig = reactive<PrintProfileConfig>(defaultPrintConfig('delivery_note')); const saving = ref(false);
+const editorConfig = reactive<PrintProfileConfig>(defaultPrintConfig()); const saving = ref(false);
 function cloneConfig(config: PrintProfileConfig): PrintProfileConfig { return structuredClone(toRaw(config)); }
 function fillEditor(config: PrintProfileConfig) {
   const copy = cloneConfig(config);
@@ -236,7 +236,7 @@ function fillEditor(config: PrintProfileConfig) {
   copy.paper.driverOrientation = printDriverOrientationOf(copy.paper);
   Object.assign(editorConfig, copy);
 }
-function openCreate() { editingId.value = undefined; editorName.value = ''; editorType.value = documentType.value; fillEditor(defaultPrintConfig(documentType.value)); editorOpen.value = true; }
+function openCreate() { editingId.value = undefined; editorName.value = ''; editorType.value = documentType.value; fillEditor(defaultPrintConfig()); editorOpen.value = true; }
 async function editProfile(id: number) { const p = await getPrintProfile(id); editingId.value = id; editorName.value = p.name; editorType.value = p.documentType; fillEditor(p.draftConfig); editorOpen.value = true; }
 async function saveEditor() {
   if (!editorName.value.trim()) return ElMessage.warning('请输入纸型名称'); saving.value = true;

@@ -167,6 +167,8 @@ const MIGRATIONS: string[] = [
   'migration-finished-stock-column-preferences.sql',
   // A5 横向入库单解除内置自动分页的 8 行旧上限，沿用实测纸面高度分页。
   'migration-print-inbound-a5-auto-fill.sql',
+  // 连续纸入库单解除内置自动分页的 7 行旧上限。
+  'migration-print-inbound-continuous-auto-fill.sql',
 ];
 
 /**
