@@ -169,6 +169,8 @@ const MIGRATIONS: string[] = [
   'migration-print-inbound-a5-auto-fill.sql',
   // 连续纸入库单解除内置自动分页的 7 行旧上限。
   'migration-print-inbound-continuous-auto-fill.sql',
+  // 内置连续纸入库单校准横向偏移，给右侧走纸孔留出空间。
+  'migration-print-inbound-continuous-offset.sql',
 ];
 
 /**

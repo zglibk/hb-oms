@@ -98,10 +98,11 @@ const sheetStyle = computed(() => {
   if (!c) return {};
   const body = printPaperBodyOf(c.paper);
   return {
-    '--paper-width': `${body.widthMm}mm`, '--paper-height': `${body.heightMm}mm`,
-    '--page-offset-x': `${body.offsetXmm}mm`, '--page-offset-y': `${body.offsetYmm}mm`,
-    '--margin-top': `${c.margins.top}mm`, '--margin-right': `${c.margins.right}mm`,
-    '--margin-bottom': `${c.margins.bottom}mm`, '--margin-left': `${c.margins.left}mm`,
+    // 横向容器使用进纸宽度，两侧孔边折入内边距，校准左移时保留原表宽并避免成品纸面裁掉首列。
+    '--paper-width': `${c.paper.widthMm}mm`, '--paper-height': `${body.heightMm}mm`,
+    '--page-offset-y': `${body.offsetYmm}mm`,
+    '--margin-top': `${c.margins.top}mm`, '--margin-right': `${body.offsetXmm + c.margins.right}mm`,
+    '--margin-bottom': `${c.margins.bottom}mm`, '--margin-left': `${body.offsetXmm + c.margins.left}mm`,
     '--offset-x': `${c.offset.x}mm`, '--offset-y': `${c.offset.y}mm`,
     '--font-scale': String(c.style.fontScale / 100), '--border-width': `${c.style.borderWidthPt}pt`,
   };
@@ -306,7 +307,6 @@ function signValue(label: string): string {
     /* 见 .print-sheet 顶部说明：128mm 可用高度留 1mm 余量 */
     height: var(--paper-height, 148mm);
     min-height: var(--paper-height, 148mm);
-    /* 水平 auto 居中：纸张与纸型一致时等同左偏移 page-offset-x，换了纸也不会贴左 */
     margin: var(--page-offset-y, 0) auto 0;
     padding: var(--margin-top, 10mm) var(--margin-right, 5mm) var(--margin-bottom, 10mm) var(--margin-left, 5mm);
     box-shadow: none;
