@@ -28,27 +28,28 @@
     </div>
 
     <!-- ==================== 明细表 ==================== -->
-    <table class="note-table" data-print-detail-table>
+    <table class="note-table" data-print-detail-table
+      :style="{ '--remark-extra-width': `${tableLayout.extraWidthMm}mm` }">
       <colgroup>
-        <col v-for="c in cols" :key="`col${c.key}`" :style="{ width: c.width }" />
+        <col v-for="c in tableLayout.columns" :key="`col${c.key}`" :style="{ width: `${c.widthPct}%` }" />
       </colgroup>
       <thead data-print-table-head>
         <tr>
-          <th v-for="c in cols" :key="`th${c.key}`">{{ c.label }}</th>
+          <th v-for="c in tableLayout.columns" :key="`th${c.key}`">{{ c.label }}</th>
         </tr>
       </thead>
       <tbody>
         <tr v-for="r in note.rows" :key="r.seq" data-print-detail-row>
-          <td v-for="c in cols" :key="`td${c.key}`" :class="{ c: c.align === 'center' }">
+          <td v-for="c in tableLayout.columns" :key="`td${c.key}`" :class="{ c: c.align === 'center' }">
             {{ cellOf(r, c) }}
           </td>
         </tr>
         <!-- 补空行到 10 行（对齐纸质模板）：货少时版式也不该缩成半张表 -->
         <tr v-if="measurement" data-print-row-probe aria-hidden="true">
-          <td v-for="c in cols" :key="`probe${c.key}`">{{ c.key === 'seq' ? '1' : '' }}</td>
+          <td v-for="c in tableLayout.columns" :key="`probe${c.key}`">{{ c.key === 'seq' ? '1' : '' }}</td>
         </tr>
         <tr v-for="n in blankRowCount" :key="`blank${n}`">
-          <td v-for="c in cols" :key="`bt${c.key}`" :class="{ c: c.align === 'center' }">
+          <td v-for="c in tableLayout.columns" :key="`bt${c.key}`" :class="{ c: c.align === 'center' }">
             {{ c.key === 'seq' ? note.rows.length + n : '' }}
           </td>
         </tr>
@@ -70,7 +71,7 @@ import type { InboundNote, InboundNoteRow } from '@/api/finished-stock';
 import { COMPANY_FULL_NAME } from '@/constants/company';
 import { useFeatureFlags } from '@/composables/useFeatureFlags';
 import type { PrintProfileConfig } from '@/api/print-config';
-import { printPaperBodyOf } from '@/utils/print-paper';
+import { isContinuousPrintPaper, printPaperBodyOf } from '@/utils/print-paper';
 
 /**
  * 《成品入库单》动态纸面（AGENTS.md §5.6「入库单打印」）。正式打印由运行时纸型控制，默认 A4 纵向；无纸型参数时保留旧 A5 横向兜底。
@@ -93,10 +94,11 @@ const props = defineProps<{
   profileConfig?: PrintProfileConfig;
   measurement?: boolean;
 }>();
+const paperBody = computed(() => props.profileConfig ? printPaperBodyOf(props.profileConfig.paper) : null);
 const sheetStyle = computed(() => {
   const c = props.profileConfig;
-  if (!c) return {};
-  const body = printPaperBodyOf(c.paper);
+  const body = paperBody.value;
+  if (!c || !body) return {};
   return {
     // 横向容器使用进纸宽度，两侧孔边折入内边距，校准左移时保留原表宽并避免成品纸面裁掉首列。
     '--paper-width': `${c.paper.widthMm}mm`, '--paper-height': `${body.heightMm}mm`,
@@ -112,8 +114,8 @@ interface InboundColumn {
   /** 取值字段；`seq` 为序号列 */
   key: keyof InboundNoteRow | 'seq';
   label: string;
-  /** 列宽百分比：按纸质模板的 Excel 字符宽（总计 99.875）归一化而来 */
-  width: string;
+  /** 基础列宽百分比。 */
+  widthPct: number;
   align?: 'center';
   /** 受哪个业务字段开关控制——停用时整列不印（§5.7） */
   flag?: 'colorEnabled';
@@ -129,18 +131,18 @@ interface InboundColumn {
  * 超长内容仍按实际纸面折行，并参与自动分页。
  */
 const COLUMNS: InboundColumn[] = [
-  { key: 'seq', label: '序号', width: '4.9%', align: 'center' },
-  { key: 'productionNo', label: '生产单号', width: '10.1%', align: 'center' },
-  { key: 'itemNo', label: '产品代码', width: '15%', align: 'center' },
-  { key: 'productName', label: '产品名称', width: '20%' },
-  { key: 'sideLabel', label: '边别', width: '4.5%', align: 'center' },
-  { key: 'specText', label: '规格', width: '6.7%', align: 'center' },
-  { key: 'materialThickness', label: '料厚', width: '7.6%', align: 'center' },
-  { key: 'color', label: '表面处理', width: '9.3%', align: 'center', flag: 'colorEnabled' },
+  { key: 'seq', label: '序号', widthPct: 4.9, align: 'center' },
+  { key: 'productionNo', label: '生产单号', widthPct: 10.1, align: 'center' },
+  { key: 'itemNo', label: '产品代码', widthPct: 15, align: 'center' },
+  { key: 'productName', label: '产品名称', widthPct: 20 },
+  { key: 'sideLabel', label: '边别', widthPct: 4.5, align: 'center' },
+  { key: 'specText', label: '规格', widthPct: 6.7, align: 'center' },
+  { key: 'materialThickness', label: '料厚', widthPct: 7.6, align: 'center' },
+  { key: 'color', label: '表面处理', widthPct: 9.3, align: 'center', flag: 'colorEnabled' },
   // 有独立「单位」列，故数量列表头只写「数量」、单元格也不带单位后缀
-  { key: 'unitLabel', label: '单位', width: '4.9%', align: 'center' },
-  { key: 'qty', label: '数量', width: '6.7%', align: 'center' },
-  { key: 'remark', label: '存放位置', width: '10.3%' },
+  { key: 'unitLabel', label: '单位', widthPct: 4.9, align: 'center' },
+  { key: 'qty', label: '数量', widthPct: 6.7, align: 'center' },
+  { key: 'remark', label: '存放位置', widthPct: 10.3 },
 ];
 
 /**
@@ -159,9 +161,30 @@ const MIN_ROWS = 10;
  * 服务端渲染 PDF 时走的也是那条路径，所以这里读到的值与页面一致。
  */
 const { colorEnabled } = useFeatureFlags();
-const cols = computed(() =>
-  COLUMNS.filter((c) => !c.flag || (c.flag === 'colorEnabled' && colorEnabled.value)),
-);
+const tableLayout = computed(() => {
+  const columns = COLUMNS.filter((c) => !c.flag || (c.flag === 'colorEnabled' && colorEnabled.value));
+  const config = props.profileConfig;
+  const body = paperBody.value;
+  if (!config || !body?.offsetXmm || !isContinuousPrintPaper(config.paper)) {
+    return { columns, extraWidthMm: 0 };
+  }
+
+  // 只取表格右缘至成品纸面右缘的空白。纸面右缘之外是撕边孔区。
+  const extraWidthMm = Math.max(0, (config.margins.right - config.offset.x) / 2);
+  const baseWidthMm = body.widthMm - config.margins.left - config.margins.right;
+  if (extraWidthMm === 0 || baseWidthMm <= 0) return { columns, extraWidthMm: 0 };
+
+  const totalWidthPct = columns.reduce((sum, col) => sum + col.widthPct, 0);
+  const tableWidthMm = baseWidthMm + extraWidthMm;
+  return {
+    extraWidthMm,
+    columns: columns.map((col) => {
+      const originalWidthMm = baseWidthMm * col.widthPct / totalWidthPct;
+      const widthMm = col.key === 'remark' ? originalWidthMm + extraWidthMm : originalWidthMm;
+      return { ...col, widthPct: widthMm / tableWidthMm * 100 };
+    }),
+  };
+});
 
 function cellOf(row: InboundNoteRow, col: InboundColumn): string {
   if (col.key === 'seq') return String(row.seq);
@@ -263,7 +286,7 @@ function signValue(label: string): string {
 
 /* ===== 明细表 ===== */
 .note-table {
-  width: 100%;
+  width: calc(100% + var(--remark-extra-width, 0mm));
   margin-top: 1.5mm;
   border-collapse: collapse;
   table-layout: fixed;
