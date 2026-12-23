@@ -171,6 +171,8 @@ const MIGRATIONS: string[] = [
   'migration-print-inbound-continuous-auto-fill.sql',
   // 内置连续纸入库单校准横向偏移，给右侧走纸孔留出空间。
   'migration-print-inbound-continuous-offset.sql',
+  // 内置连续纸入库单按走纸孔内侧各留 5mm 加宽版面。
+  'migration-print-inbound-continuous-margins.sql',
 ];
 
 /**

@@ -788,7 +788,8 @@ SET @a5_delivery := JSON_SET(@continuous_delivery, '$.paper.widthMm', 210, '$.pa
 SET @continuous_inbound := JSON_SET(@continuous_delivery, '$.pagination.rowsPerPage', 7, '$.style.fontScale', 100);
 SET @a5_inbound := JSON_SET(@continuous_inbound, '$.paper.widthMm', 210, '$.paper.heightMm', 148, '$.paper.bodyWidthMm', 210, '$.paper.bodyHeightMm', 148, '$.paper.driverFormName', 'A5', '$.paper.driverOrientation', 'landscape', '$.pagination.rowsPerPage', 8);
 SET @a4_inbound := JSON_SET(@continuous_inbound, '$.paper.widthMm', 210, '$.paper.heightMm', 297, '$.paper.bodyWidthMm', 210, '$.paper.bodyHeightMm', 297, '$.paper.driverFormName', 'A4', '$.paper.driverOrientation', 'portrait', '$.pagination.rowsPerPage', 24);
-SET @continuous_inbound := JSON_SET(@continuous_inbound, '$.offset.x', -10);
+-- 进纸宽 241.3mm，每侧预留 8mm 孔区及 5mm 空白，218mm 成品纸面内的左右边距各为 1.35mm。
+SET @continuous_inbound := JSON_SET(@continuous_inbound, '$.offset.x', -10, '$.margins.left', 1.35, '$.margins.right', 1.35);
 INSERT IGNORE INTO t_print_profile (name, document_type, status, is_builtin, draft_config, creator_name, updater_name) VALUES
 ('21.8×14cm 针式打印纸','delivery_note',1,1,@continuous_delivery,'系统内置','系统内置'),
 ('A5 打字纸（横向）','delivery_note',1,1,@a5_delivery,'系统内置','系统内置'),
